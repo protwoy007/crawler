@@ -1,0 +1,166 @@
+:host {
+  all: initial;
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 2147483647;
+}
+
+:host(:popover-open) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: visible;
+  pointer-events: none;
+}
+
+canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.dragline-tag {
+  position: fixed;
+  top: 0;
+  left: 0;
+  min-width: 176px;
+  max-width: 224px;
+  padding: 8px 10px 9px;
+  background: #f6f8f6;
+  color: #1b2d31;
+  border: 1px solid #c3d0cd;
+  border-radius: 4px;
+  box-shadow: 0 3px 10px rgba(27, 45, 49, 0.14);
+  font-family: "Dragline Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  transform: translate3d(16px, 24px, 0);
+  will-change: transform;
+}
+
+.dragline-tag[data-dark="true"] {
+  background: #273b40;
+  color: #eef1ea;
+  border-color: #3d545a;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36);
+}
+
+.dragline-tag-knot {
+  position: absolute;
+  top: -5px;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  border-radius: 999px;
+  background: #e8b84b;
+  border: 1px solid #1e3034;
+}
+
+.dragline-tag-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 5px;
+  margin-bottom: 5px;
+  border-bottom: 1px solid rgba(70, 91, 95, 0.28);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.dragline-tag-grid {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  row-gap: 1px;
+  column-gap: 10px;
+}
+
+.dragline-tag-label {
+  color: #465b5f;
+}
+
+.dragline-tag[data-dark="true"] .dragline-tag-label {
+  color: #a9bcba;
+}
+
+.dragline-tag-val {
+  text-align: right;
+  font-weight: 600;
+}
+
+.dragline-tag-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(70, 91, 95, 0.22);
+}
+
+.dragline-stop-btn {
+  pointer-events: auto;
+  cursor: pointer;
+  appearance: none;
+  border: 1px solid #9c2743;
+  background: #f6f8f6;
+  color: #9c2743;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 4px;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.dragline-stop-btn:hover {
+  background: #9c2743;
+  color: #f6f8f6;
+}
+
+.dragline-stop-btn:focus-visible {
+  outline: 2px solid #76520a;
+  outline-offset: 2px;
+}
+
+.dragline-tag[data-dark="true"] .dragline-stop-btn {
+  border-color: #f59aab;
+  background: #273b40;
+  color: #f59aab;
+}
+
+.dragline-tag[data-dark="true"] .dragline-stop-btn:hover {
+  background: #f59aab;
+  color: #1e3034;
+}
+
+.dragline-note {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 14px;
+  border-radius: 6px;
+  background: #1e3034;
+  color: #eef1ea;
+  border: 1px solid #e8b84b;
+  font-family: "Dragline Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  pointer-events: none;
+  white-space: nowrap;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+}

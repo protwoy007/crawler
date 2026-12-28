@@ -1,0 +1,60 @@
+/* Dragline Natural-History Specimen Drawer Tokens */
+:root {
+  color-scheme: light dark;
+
+  --drawer: #E7EDEB;
+  --tray: #F6F8F6;
+  --ink: #1B2D31;
+  --label: #465B5F;
+  --silk: #76520A;
+  --silk-bright: #E8B84B;
+  --stop: #9C2743;
+  --hairline: #C3D0CD;
+
+  --font-heading: "Besley Variable", "Besley", Georgia, serif;
+  --font-ui: "Atkinson Hyperlegible Next Variable", "Atkinson Hyperlegible Next", system-ui, sans-serif;
+  --font-mono: "Atkinson Hyperlegible Mono Variable", "Atkinson Hyperlegible Mono", ui-monospace, monospace;
+
+  /* Strictly allowed type scale: 13, 14, 16, 20, 25 px */
+  --text-13: 13px;
+  --text-14: 14px;
+  --text-16: 16px;
+  --text-20: 20px;
+  --text-25: 25px;
+
+  --radius-control: 6px;
+  --radius-chip: 2px;
+  --radius-row: 0px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --drawer: #1E3034;
+    --tray: #273B40;
+    --ink: #EEF1EA;
+    --label: #A9BCBA;
+    --silk: #E8B84B;
+    --stop: #F59AAB;
+    --hairline: #3D545A;
+  }
+}
+
+:root[data-theme="dark"] {
+  --drawer: #1E3034;
+  --tray: #273B40;
+  --ink: #EEF1EA;
+  --label: #A9BCBA;
+  --silk: #E8B84B;
+  --stop: #F59AAB;
+  --hairline: #3D545A;
+}
+
+:root[data-theme="light"] {
+  --drawer: #E7EDEB;
+  --tray: #F6F8F6;
+  --ink: #1B2D31;
+  --label: #465B5F;
+  --silk: #76520A;
+  --stop: #9C2743;
+  --hairline: #C3D0CD;
+}

@@ -1,0 +1,8 @@
+packages:
+  - '.'
+
+# Supply-chain hardening (7-day minimum release age)
+minimumReleaseAge: 10080
+strictDepBuilds: true
+blockExoticSubdeps: true
+onlyBuiltDependencies: []

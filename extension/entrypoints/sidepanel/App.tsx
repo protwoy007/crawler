@@ -1,0 +1,79 @@
+import React, { useEffect, useState } from 'react';
+import { clearAllRuns, deleteRun, loadRuns, loadSettings, saveSettings } from '../../../src/storage/db';
+import { DEFAULT_SETTINGS, type Item, type Run, type Settings } from '../../../src/types/models';
+import { BellyPanel } from '../../../src/ui/BellyPanel';
+
+export function SidePanelApp() {
+  const [run, setRun] = useState<Run | null>(null);
+  const [history, setHistory] = useState<Run[]>([]);
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [restrictedMessage, setRestrictedMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    void (async () => {
+      const [runs, prefs] = await Promise.all([loadRuns(), loadSettings()]);
+      setHistory(runs);
+      setSettings(prefs);
+      if (runs[0]) setRun(runs[0]);
+    })();
+
+    const onMessage = (msg: { type?: string; run?: Run; message?: string }) => {
+      if (msg.type === 'panel:update' && msg.run) {
+        setRestrictedMessage(null);
+        setRun(msg.run);
+      } else if (msg.type === 'panel:restricted' && msg.message) {
+        setRestrictedMessage(msg.message);
+      }
+    };
+    chrome.runtime.onMessage.addListener(onMessage);
+    return () => chrome.runtime.onMessage.removeListener(onMessage);
+  }, []);
+
+  const handleShowOnPage = async (item: Item) => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id !== undefined && item.selector) {
+      void chrome.tabs.sendMessage(tab.id, {
+        type: 'control:highlight',
+        selector: item.selector,
+      });
+    }
+  };
+
+  return (
+    <div style={{ height: '100dvh', display: 'flex', flexDirection: 'column' }}>
+      <BellyPanel
+        run={run}
+        history={history}
+        settings={settings}
+        restrictedMessage={restrictedMessage}
+        askPrompt={null}
+        onAskDecision={() => {}}
+        onShowOnPage={(item) => void handleShowOnPage(item)}
+        onSelectHistoryRun={(selected) => setRun(selected)}
+        onDeleteRun={(id) => {
+          void deleteRun(id).then(() => loadRuns().then(setHistory));
+        }}
+        onClearHistory={() => {
+          void clearAllRuns().then(() => {
+            setHistory([]);
+            setRun(null);
+          });
+        }}
+        onSettingsChange={(next) => {
+          setSettings(next);
+          void saveSettings(next);
+        }}
+        onStop={() => {
+          void chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+            if (tab?.id !== undefined && run) {
+              void chrome.tabs.sendMessage(tab.id, { type: 'control:stop', runId: run.id });
+            }
+          });
+        }}
+        onStart={() => {
+          void chrome.runtime.sendMessage({ type: 'panel:start' });
+        }}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Dragline",
+  "description": "A golden orb-weaver page crawler and specimen collector with real-time silk physics, strict privacy redaction, a live natural-history belly drawer, and MV3 extension source.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
