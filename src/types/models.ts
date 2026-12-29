@@ -130,12 +130,71 @@ export interface Run {
   errorMessage?: string;
 }
 
+export interface CollectionScope {
+  heading: boolean;
+  paragraph: boolean;
+  list: boolean;
+  quote: boolean;
+  code: boolean;
+  caption: boolean;
+  table: boolean;
+  control: boolean;
+  link: boolean;
+  image: boolean;
+  background_image: boolean;
+  svg: boolean;
+  media: boolean;
+  colors: boolean;
+  fonts: boolean;
+  theme: boolean;
+  pageMeta: boolean;
+}
+
+export const DEFAULT_COLLECTION_SCOPE: CollectionScope = {
+  heading: true,
+  paragraph: true,
+  list: true,
+  quote: true,
+  code: true,
+  caption: true,
+  table: true,
+  control: true,
+  link: true,
+  image: true,
+  background_image: true,
+  svg: true,
+  media: true,
+  colors: true,
+  fonts: true,
+  theme: true,
+  pageMeta: true,
+};
+
+export interface ExportFileSelection {
+  markdown: boolean;
+  json: boolean;
+  themeCss: boolean;
+  itemsCsv: boolean;
+  colorsCsv: boolean;
+  fontsCsv: boolean;
+}
+
+export const DEFAULT_EXPORT_SELECTION: ExportFileSelection = {
+  markdown: true,
+  json: true,
+  themeCss: true,
+  itemsCsv: true,
+  colorsCsv: true,
+  fontsCsv: true,
+};
+
 export interface Settings {
   speed: SpeedPreset;
   maxScreens: number;
   maxMinutes: number;
   maxItems: number;
   theme: ThemePreference;
+  collectionScope: CollectionScope;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -143,7 +202,8 @@ export const DEFAULT_SETTINGS: Settings = {
   maxScreens: 60,
   maxMinutes: 3,
   maxItems: 10000,
-  theme: 'system',
+  theme: 'dark',
+  collectionScope: DEFAULT_COLLECTION_SCOPE,
 };
 
 export interface CrawlLimits {

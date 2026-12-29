@@ -81,9 +81,17 @@ export async function loadSettings(): Promise<Settings> {
   try {
     const db = await getDb();
     const saved = await db.get('settings', 'prefs');
-    return saved ? { ...DEFAULT_SETTINGS, ...saved } : { ...DEFAULT_SETTINGS };
+    if (!saved) return { ...DEFAULT_SETTINGS, collectionScope: { ...DEFAULT_SETTINGS.collectionScope } };
+    return {
+      ...DEFAULT_SETTINGS,
+      ...saved,
+      collectionScope: {
+        ...DEFAULT_SETTINGS.collectionScope,
+        ...(saved.collectionScope ?? {}),
+      },
+    };
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return { ...DEFAULT_SETTINGS, collectionScope: { ...DEFAULT_SETTINGS.collectionScope } };
   }
 }
 

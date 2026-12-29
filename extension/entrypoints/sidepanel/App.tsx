@@ -10,6 +10,15 @@ export function SidePanelApp() {
   const [restrictedMessage, setRestrictedMessage] = useState<string | null>(null);
 
   useEffect(() => {
+    const root = document.documentElement;
+    if (settings.theme === 'system') {
+      root.removeAttribute('data-theme');
+    } else {
+      root.setAttribute('data-theme', settings.theme);
+    }
+  }, [settings.theme]);
+
+  useEffect(() => {
     void (async () => {
       const [runs, prefs] = await Promise.all([loadRuns(), loadSettings()]);
       setHistory(runs);

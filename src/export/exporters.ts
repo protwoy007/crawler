@@ -119,10 +119,14 @@ export function buildPlainTextCopy(run: Run): string {
 
 export function createRunZipBytes(
   run: Run,
-  optionalImages?: Array<{ name: string; bytes: Uint8Array }>
+  optionalImages?: Array<{ name: string; bytes: Uint8Array }>,
+  selection?: Partial<Record<'markdown' | 'json' | 'themeCss' | 'itemsCsv' | 'colorsCsv' | 'fontsCsv', boolean>>
 ): Uint8Array {
   const files: Record<string, Uint8Array> = {};
   let totalBytes = 0;
+
+  const allow = (key: 'markdown' | 'json' | 'themeCss' | 'itemsCsv' | 'colorsCsv' | 'fontsCsv') =>
+    selection ? selection[key] !== false : true;
 
   const addFile = (rawName: string, content: Uint8Array) => {
     if (totalBytes + content.byteLength > MAX_TOTAL_ZIP_BYTES) return;
@@ -130,71 +134,80 @@ export function createRunZipBytes(
     totalBytes += content.byteLength;
   };
 
-  addFile('page.md', strToU8(buildMarkdownReport(run)));
-  addFile(
-    'data.json',
-    strToU8(
-      JSON.stringify(
-        {
-          page: run.page,
-          counts: run.counts,
-          status: run.status,
-          stopReason: run.stopReason,
-          theme: run.theme,
-          colors: run.colors,
-          fonts: run.fonts,
-          items: run.items.map(({ rect: _rect, ...rest }) => rest),
-        },
-        null,
-        2
+  if (allow('markdown')) {
+    addFile('page.md', strToU8(buildMarkdownReport(run)));
+  }
+  if (allow('json')) {
+    addFile(
+      'data.json',
+      strToU8(
+        JSON.stringify(
+          {
+            page: run.page,
+            counts: run.counts,
+            status: run.status,
+            stopReason: run.stopReason,
+            theme: run.theme,
+            colors: run.colors,
+            fonts: run.fonts,
+            items: run.items.map(({ rect: _rect, ...rest }) => rest),
+          },
+          null,
+          2
+        )
       )
-    )
-  );
-  addFile('theme.css', strToU8(buildThemeCss(run)));
-
-  addFile(
-    'items.csv',
-    strToU8(
-      buildCsv(
-        ['order', 'kind', 'level', 'text', 'url', 'alt', 'seen'],
-        run.items.map((item) => [
-          item.order,
-          item.kind,
-          item.level ?? '',
-          item.text,
-          item.url ?? '',
-          item.alt ?? '',
-          item.seen,
-        ])
+    );
+  }
+  if (allow('themeCss')) {
+    addFile('theme.css', strToU8(buildThemeCss(run)));
+  }
+  if (allow('itemsCsv')) {
+    addFile(
+      'items.csv',
+      strToU8(
+        buildCsv(
+          ['order', 'kind', 'level', 'text', 'url', 'alt', 'seen'],
+          run.items.map((item) => [
+            item.order,
+            item.kind,
+            item.level ?? '',
+            item.text,
+            item.url ?? '',
+            item.alt ?? '',
+            item.seen,
+          ])
+        )
       )
-    )
-  );
-
-  addFile(
-    'colors.csv',
-    strToU8(
-      buildCsv(
-        ['hex', 'roles', 'uses', 'area_percent'],
-        run.colors.map((c) => [c.hex, c.roles.join('; '), c.uses, `${Math.round(c.areaShare * 100)}%`])
+    );
+  }
+  if (allow('colorsCsv')) {
+    addFile(
+      'colors.csv',
+      strToU8(
+        buildCsv(
+          ['hex', 'roles', 'uses', 'area_percent'],
+          run.colors.map((c) => [c.hex, c.roles.join('; '), c.uses, `${Math.round(c.areaShare * 100)}%`])
+        )
       )
-    )
-  );
-
-  addFile(
-    'fonts.csv',
-    strToU8(
-      buildCsv(
-        ['family', 'source', 'weights', 'sizes', 'line_heights'],
-        run.fonts.map((f) => [
-          f.family,
-          f.source,
-          f.weights.join('; '),
-          f.sizes.join('; '),
-          f.lineHeights.join('; '),
-        ])
+    );
+  }
+  if (allow('fontsCsv')) {
+    addFile(
+      'fonts.csv',
+      strToU8(
+        buildCsv(
+          ['family', 'source', 'weights', 'sizes', 'line_heights'],
+          run.fonts.map((f) => [
+            f.family,
+            f.source,
+            f.weights.join('; '),
+            f.sizes.join('; '),
+            f.lineHeights.join('; '),
+          ])
+        )
       )
-    )
-  );
+    );
+  }
 
   if (optionalImages) {
     for (const img of optionalImages) {
@@ -208,16 +221,61 @@ export function createRunZipBytes(
   return zipSync(files, { level: 6 });
 }
 
-export function triggerZipDownload(run: Run): void {
-  const bytes = createRunZipBytes(run);
-  const blob = new Blob([new Uint8Array(bytes)], { type: 'application/zip' });
+function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
-  const safeHost = sanitizeZipFilename(run.page.host || 'dragline-run', 'dragline-run');
   const a = document.createElement('a');
   a.href = url;
-  a.download = `dragline-${safeHost}.zip`;
+  a.download = filename;
   document.body.appendChild(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+export function triggerZipDownload(
+  run: Run,
+  selection?: Partial<Record<'markdown' | 'json' | 'themeCss' | 'itemsCsv' | 'colorsCsv' | 'fontsCsv', boolean>>
+): void {
+  const bytes = createRunZipBytes(run, undefined, selection);
+  const safeHost = sanitizeZipFilename(run.page.host || 'dragline-run', 'dragline-run');
+  downloadBlob(new Blob([new Uint8Array(bytes)], { type: 'application/zip' }), `dragline-${safeHost}.zip`);
+}
+
+export function triggerJsonDownload(run: Run): void {
+  const safeHost = sanitizeZipFilename(run.page.host || 'dragline-run', 'dragline-run');
+  const payload = JSON.stringify(
+    {
+      page: run.page,
+      counts: run.counts,
+      theme: run.theme,
+      colors: run.colors,
+      fonts: run.fonts,
+      items: run.items.map(({ rect: _r, ...rest }) => rest),
+    },
+    null,
+    2
+  );
+  downloadBlob(new Blob([payload], { type: 'application/json' }), `dragline-${safeHost}.json`);
+}
+
+export function triggerMarkdownDownload(run: Run): void {
+  const safeHost = sanitizeZipFilename(run.page.host || 'dragline-run', 'dragline-run');
+  downloadBlob(new Blob([buildMarkdownReport(run)], { type: 'text/markdown' }), `dragline-${safeHost}.md`);
+}
+
+export function triggerCsvDownload(run: Run): void {
+  const safeHost = sanitizeZipFilename(run.page.host || 'dragline-run', 'dragline-run');
+  const csv = buildCsv(
+    ['order', 'kind', 'level', 'text', 'url', 'alt', 'seen'],
+    run.items.map((item) => [
+      item.order,
+      item.kind,
+      item.level ?? '',
+      item.text,
+      item.url ?? '',
+      item.alt ?? '',
+      item.seen,
+    ])
+  );
+  downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `dragline-${safeHost}-items.csv`);
 }

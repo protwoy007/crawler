@@ -284,7 +284,12 @@ export class CrawlEngine {
             if (!this.elementMap.has(k)) this.elementMap.set(k, el);
           }
 
-          const newlyAdded = mergeItemsDedup(dedupMap, extracted.items);
+          const scopePrefs = settings.collectionScope;
+          const allowedExtracted = extracted.items.filter((it) => Boolean(scopePrefs[it.kind]));
+          const newlyAdded = mergeItemsDedup(dedupMap, allowedExtracted);
+
+          const activeColors = scopePrefs.colors ? colors : [];
+          const activeFonts = scopePrefs.fonts ? fonts : [];
 
           // Validate batch through Zod schema before updating UI state.
           const batchPayload = {
@@ -292,9 +297,15 @@ export class CrawlEngine {
             runId,
             screen,
             items: newlyAdded.slice(0, 250).map(({ rect: _r, ...rest }) => rest),
-            colors: colors.slice(0, 200).map(({ oklab: _o, ...rest }) => rest),
-            fonts: fonts.slice(0, 100),
-            counts: computeCounts(Array.from(dedupMap.values()), colors, fonts, screen, totalRedacted),
+            colors: activeColors.slice(0, 200).map(({ oklab: _o, ...rest }) => rest),
+            fonts: activeFonts.slice(0, 100),
+            counts: computeCounts(
+              Array.from(dedupMap.values()),
+              activeColors,
+              activeFonts,
+              screen,
+              totalRedacted
+            ),
           };
           const validated = validatePortMessage(batchPayload, { expectedRunId: runId });
           if (validated.ok) {
@@ -395,9 +406,19 @@ export class CrawlEngine {
 
         // Refresh theme & fonts after lazy/scrolled content appeared
         const finalTheme = extractThemeAndTypography(scope, document, pageInfo.url);
-        colors = finalTheme.colors;
-        fonts = finalTheme.fonts;
-        themeData = finalTheme.theme;
+        colors = settings.collectionScope.colors ? finalTheme.colors : [];
+        fonts = settings.collectionScope.fonts ? finalTheme.fonts : [];
+        themeData = settings.collectionScope.theme
+          ? finalTheme.theme
+          : {
+              cssVariables: [],
+              radii: [],
+              shadows: [],
+              spacingSteps: [],
+              breakpoints: [],
+              colorScheme: 'unknown',
+              unreadableStylesheets: [],
+            };
       }
 
       if (signal.aborted && stopReason === 'bottom') {
