@@ -1,6 +1,6 @@
 import { validatePortMessage } from '../../src/messaging/schemas';
 import { isRestrictedUrl, RESTRICTED_PAGE_MESSAGE } from '../../src/security/sensitive';
-import { saveRun } from '../../src/storage/db';
+import { loadSettings, saveRun } from '../../src/storage/db';
 import type { Run } from '../../src/types/models';
 
 const activeRunByTab = new Map<number, string>();
@@ -78,6 +78,16 @@ export function registerBackground(): void {
     if (port.name !== 'dragline-crawl') return;
     const senderTabId = port.sender?.tab?.id;
     let activeRunId = senderTabId !== undefined ? activeRunByTab.get(senderTabId) : undefined;
+
+    if (port.sender?.id === chrome.runtime.id) {
+      void loadSettings().then((settings) => {
+        try {
+          port.postMessage({ type: 'run:config', settings });
+        } catch {
+          // Ignore if port closed before config arrived.
+        }
+      });
+    }
 
     port.onMessage.addListener(async (raw: unknown) => {
       const incomingRunId =

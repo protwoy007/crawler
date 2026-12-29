@@ -1,6 +1,6 @@
 import { CrawlEngine } from '../../src/crawl/engine';
 import { SpiderOverlay } from '../../src/spider/overlay';
-import { loadSettings } from '../../src/storage/db';
+import { DEFAULT_SETTINGS, type Settings } from '../../src/types/models';
 
 declare global {
   interface Window {
@@ -9,8 +9,53 @@ declare global {
 }
 
 /**
+ * Waits for the extension background worker to send the user's saved settings
+ * over the validated runtime port so we never touch IndexedDB on target sites.
+ */
+function requestSettingsFromBackground(port: chrome.runtime.Port): Promise<Settings> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (settings: Settings) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      port.onMessage.removeListener(onConfig);
+      resolve(settings);
+    };
+
+    const onConfig = (msg: unknown) => {
+      if (
+        msg &&
+        typeof msg === 'object' &&
+        (msg as { type?: string }).type === 'run:config' &&
+        (msg as { settings?: Settings }).settings
+      ) {
+        const incoming = (msg as { settings: Settings }).settings;
+        finish({
+          ...DEFAULT_SETTINGS,
+          ...incoming,
+          collectionScope: {
+            ...DEFAULT_SETTINGS.collectionScope,
+            ...(incoming.collectionScope ?? {}),
+          },
+        });
+      }
+    };
+
+    const timer = setTimeout(() => {
+      finish({
+        ...DEFAULT_SETTINGS,
+        collectionScope: { ...DEFAULT_SETTINGS.collectionScope },
+      });
+    }, 1500);
+
+    port.onMessage.addListener(onConfig);
+  });
+}
+
+/**
  * Unlisted MV3 content script injected on demand when the user clicks the
- * toolbar icon. Guarded against double-injection and never alters host DOM.
+ * toolbar icon. Guarded against double-injection and never alters host DOM or storage.
  */
 async function runSpiderOnPage(): Promise<void> {
   if (window.__draglineActive) {
@@ -21,7 +66,15 @@ async function runSpiderOnPage(): Promise<void> {
 
   const port = chrome.runtime.connect({ name: 'dragline-crawl' });
   const engine = new CrawlEngine();
-  const settings = await loadSettings();
+  const settings = await requestSettingsFromBackground(port);
+
+  const safePost = (payload: unknown) => {
+    try {
+      port.postMessage(payload);
+    } catch {
+      // Port may already be closed if user closed side panel or navigated away.
+    }
+  };
 
   const overlay = new SpiderOverlay({
     onStopClick: () => engine.stop(),
@@ -71,13 +124,13 @@ async function runSpiderOnPage(): Promise<void> {
           lastRunId = run.id;
           if (!sentStart) {
             sentStart = true;
-            port.postMessage({
+            safePost({
               type: 'run:start',
               runId: run.id,
               page: run.page,
             });
           }
-          port.postMessage({
+          safePost({
             type: 'crawl:batch',
             runId: run.id,
             screen: run.counts.screens,
@@ -90,7 +143,6 @@ async function runSpiderOnPage(): Promise<void> {
         },
         onAskFirst: async (reasons, pageTitle) => {
           return new Promise<boolean>((resolve) => {
-            // Simple non-blocking confirmation note inside the closed shadow root overlay
             overlay.showNote(
               `Skipped “${pageTitle.slice(0, 32)}” — contains ${reasons.join(', ')}.`
             );
@@ -104,7 +156,7 @@ async function runSpiderOnPage(): Promise<void> {
     );
 
     if (finished) {
-      port.postMessage({
+      safePost({
         type: 'run:finish',
         runId: finished.id || lastRunId,
         status:
@@ -122,7 +174,11 @@ async function runSpiderOnPage(): Promise<void> {
     window.removeEventListener('dragline:stop', onStop);
     window.removeEventListener('keydown', onKeyDown);
     overlay.destroy();
-    port.disconnect();
+    try {
+      port.disconnect();
+    } catch {
+      // Ignore already disconnected port.
+    }
     window.__draglineActive = false;
   }
 }
