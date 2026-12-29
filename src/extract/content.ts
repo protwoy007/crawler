@@ -6,6 +6,27 @@ import type { Item, ItemKind } from '../types/models';
 
 const SKIP_TAGS = new Set(['script', 'style', 'template', 'noscript', 'meta', 'link', 'head']);
 const SR_ONLY_CLASS_RE = /\b(?:sr-only|visually-hidden|screen-reader-text)\b/i;
+const SEMANTIC_TEXT_TAGS = new Set([
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'p',
+  'blockquote',
+  'pre',
+  'figcaption',
+  'caption',
+  'li',
+  'dt',
+  'dd',
+  'table',
+  'a',
+  'button',
+]);
+const GENERIC_BLOCK_TAGS = new Set(['div', 'span', 'section', 'article', 'main', 'time', 'mark', 'label']);
+const METRIC_OR_PRICE_RE = /(?:[$€£¥৳₹]\s?\d|\d+\s?(?:%|★|USD|EUR|GBP|BDT|INR))/;
 
 function isVisiblyRendered(el: Element): boolean {
   if (SKIP_TAGS.has(el.tagName.toLowerCase())) return false;
@@ -26,7 +47,6 @@ function isVisiblyRendered(el: Element): boolean {
     return false;
   }
 
-  // Screen-reader-only clip pattern check.
   if (style.position === 'absolute' && style.clip === 'rect(0px, 0px, 0px, 0px)') {
     return false;
   }
@@ -82,19 +102,75 @@ function safeVisibleText(el: Element): string {
   return out.replace(/\s+/g, ' ').trim();
 }
 
+/** Returns only direct text node content of a generic div/span container. */
+function directOwnText(el: Element): string {
+  let out = '';
+  for (const child of Array.from(el.childNodes)) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      out += child.textContent ?? '';
+      out += ' ';
+    }
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function insideCapturedSemanticAncestor(el: Element): boolean {
+  let cur = el.parentElement;
+  while (cur && cur !== document.body) {
+    const tag = cur.tagName.toLowerCase();
+    if (SEMANTIC_TEXT_TAGS.has(tag)) return true;
+    if (cur.getAttribute('role') === 'heading' || cur.getAttribute('role') === 'listitem') {
+      return true;
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+function pickBestImageSrc(img: HTMLImageElement): string {
+  const candidates = [
+    img.currentSrc,
+    img.getAttribute('data-src'),
+    img.getAttribute('data-lazy-src'),
+    img.getAttribute('data-original'),
+    img.getAttribute('src'),
+  ];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const trimmed = raw.trim();
+    // Skip tiny 1x1 blank GIF/SVG lazy-load placeholders when a real source exists.
+    if (/^data:image\/(gif|svg\+xml);base64,R0lGODlhAQAB/i.test(trimmed)) continue;
+    if (trimmed) return trimmed;
+  }
+  const srcset = img.getAttribute('srcset') || img.getAttribute('data-srcset');
+  if (srcset) {
+    const parts = srcset
+      .split(',')
+      .map((entry) => entry.trim().split(/\s+/)[0])
+      .filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1]!;
+  }
+  return '';
+}
+
 function buildSelectorHint(el: Element): string {
-  if (el.id) return `#${el.id}`;
+  const escape = (val: string) =>
+    typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(val) : val;
+  if (el.id) return `#${escape(el.id)}`;
   const tag = el.tagName.toLowerCase();
   const dataSpec = el.getAttribute('data-specimen');
-  if (dataSpec) return `${tag}[data-specimen="${dataSpec}"]`;
+  if (dataSpec) return `${tag}[data-specimen="${dataSpec.replace(/"/g, '\\"')}"]`;
+  const testId = el.getAttribute('data-testid');
+  if (testId) return `${tag}[data-testid="${testId.replace(/"/g, '\\"')}"]`;
   return tag;
 }
 
 function getShadowRootSafe(el: Element): ShadowRoot | null {
   if (el.shadowRoot) return el.shadowRoot;
-  // In MV3 Chrome extensions, chrome.dom.openOrClosedShadowRoot reads closed shadow roots too.
   const maybeChrome = (
-    globalThis as { chrome?: { dom?: { openOrClosedShadowRoot?: (el: Element) => ShadowRoot | null } } }
+    globalThis as {
+      chrome?: { dom?: { openOrClosedShadowRoot?: (el: Element) => ShadowRoot | null } };
+    }
   ).chrome;
   if (maybeChrome?.dom?.openOrClosedShadowRoot) {
     try {
@@ -113,8 +189,9 @@ export interface ExtractContentResult {
 }
 
 /**
- * Extracts visible specimens currently intersecting (or near) the viewport box,
- * including open/closed shadow roots (in extension context) and same-origin iframes.
+ * Extracts visible specimens currently intersecting (or near) the viewport box
+ * across semantic HTML, ARIA roles, React/Tailwind div/span blocks, lazy images,
+ * open/closed shadow roots (in extension context), and same-origin iframes.
  * Never reads input/textarea/select/contenteditable values.
  */
 export async function extractVisibleContent(
@@ -139,7 +216,6 @@ export async function extractVisibleContent(
       if (node instanceof Element) {
         elements.push(node);
         const shadow = getShadowRootSafe(node);
-        // Never descend into Dragline's own overlay shadow root.
         if (shadow && !node.hasAttribute('data-dragline-host')) {
           collectNodes(shadow);
         }
@@ -172,7 +248,7 @@ export async function extractVisibleContent(
 
     const rect = el.getBoundingClientRect();
     if (onlyViewport) {
-      const margin = 120;
+      const margin = 140;
       if (rect.bottom < viewportRect.top - margin || rect.top > viewportRect.bottom + margin) {
         continue;
       }
@@ -180,8 +256,8 @@ export async function extractVisibleContent(
     seenElements?.add(el);
 
     const tag = el.tagName.toLowerCase();
+    const role = el.getAttribute('role') ?? '';
 
-    // Never touch form values.
     if (
       tag === 'input' ||
       tag === 'textarea' ||
@@ -239,12 +315,16 @@ export async function extractVisibleContent(
       elementRefs.set(key, el);
     };
 
-    if (/^h[1-6]$/.test(tag)) {
-      pushItem('heading', safeVisibleText(el), { level: Number.parseInt(tag[1] ?? '2', 10) });
+    if (/^h[1-6]$/.test(tag) || role === 'heading') {
+      const level = /^h[1-6]$/.test(tag)
+        ? Number.parseInt(tag[1] ?? '2', 10)
+        : Math.max(1, Math.min(6, Number.parseInt(el.getAttribute('aria-level') ?? '2', 10) || 2));
+      const text = safeVisibleText(el);
+      if (text) pushItem('heading', text, { level });
       continue;
     }
 
-    if (tag === 'p') {
+    if (tag === 'p' || tag === 'dt' || tag === 'dd') {
       const text = safeVisibleText(el);
       if (text.length >= 2) pushItem('paragraph', text);
       continue;
@@ -260,12 +340,20 @@ export async function extractVisibleContent(
       continue;
     }
 
+    if (tag === 'code' && !el.closest('pre')) {
+      const text = safeVisibleText(el);
+      if (text.length >= 4 && !insideCapturedSemanticAncestor(el)) {
+        pushItem('code', text);
+      }
+      continue;
+    }
+
     if (tag === 'figcaption' || tag === 'caption') {
       pushItem('caption', safeVisibleText(el));
       continue;
     }
 
-    if (tag === 'li') {
+    if (tag === 'li' || role === 'listitem') {
       const text = safeVisibleText(el);
       if (text) pushItem('list', text);
       continue;
@@ -292,7 +380,7 @@ export async function extractVisibleContent(
     if (tag === 'a') {
       const href = el.getAttribute('href') ?? '';
       const cleaned = cleanUrl(href, baseUrl);
-      const text = safeVisibleText(el) || cleaned;
+      const text = safeVisibleText(el) || el.getAttribute('aria-label') || cleaned;
       if (cleaned && isSafeLinkUrl(cleaned)) {
         pushItem('link', text, { url: cleaned });
       } else if (href.trim() && !/^\s*javascript:/i.test(href)) {
@@ -301,14 +389,14 @@ export async function extractVisibleContent(
       continue;
     }
 
-    if (tag === 'button' || el.getAttribute('role') === 'menuitem') {
+    if (tag === 'button' || role === 'menuitem' || role === 'button') {
       const label = safeVisibleText(el) || el.getAttribute('aria-label') || '';
       if (label) pushItem('control', label);
       continue;
     }
 
     if (tag === 'img' && el instanceof HTMLImageElement) {
-      const src = el.currentSrc || el.getAttribute('src') || '';
+      const src = pickBestImageSrc(el);
       const cleaned = cleanUrl(src, baseUrl);
       const safeImg = cleaned && isSafeImageUrl(cleaned) ? cleaned : undefined;
       pushItem('image', el.alt || 'Image', {
@@ -322,10 +410,10 @@ export async function extractVisibleContent(
       continue;
     }
 
-    if (tag === 'svg' && el instanceof SVGElement) {
-      // Capture meaningful inline SVGs (skip tiny 12px decorative separators unless labeled).
+    if (tag === 'svg' && el instanceof SVGElement && !el.parentElement?.closest('svg')) {
       if (rect.width >= 20 || rect.height >= 20 || el.getAttribute('aria-label')) {
-        const label = el.getAttribute('aria-label') || el.querySelector('title')?.textContent || 'Inline SVG';
+        const label =
+          el.getAttribute('aria-label') || el.querySelector('title')?.textContent || 'Inline SVG';
         const serializer = new XMLSerializer();
         const svgSource = serializer.serializeToString(el).slice(0, 20000);
         pushItem('svg', svgSource, {
@@ -350,9 +438,21 @@ export async function extractVisibleContent(
       continue;
     }
 
+    // Modern React/Tailwind/SPA div/span copy & prices outside semantic tags.
+    if (GENERIC_BLOCK_TAGS.has(tag) && !insideCapturedSemanticAncestor(el)) {
+      const own = directOwnText(el);
+      if (own.length >= 16 || (own.length >= 2 && METRIC_OR_PRICE_RE.test(own))) {
+        pushItem('paragraph', own);
+      }
+    }
+
     // CSS background images
     const style = window.getComputedStyle(el);
-    if (style.backgroundImage && style.backgroundImage !== 'none' && style.backgroundImage.includes('url(')) {
+    if (
+      style.backgroundImage &&
+      style.backgroundImage !== 'none' &&
+      style.backgroundImage.includes('url(')
+    ) {
       const match = style.backgroundImage.match(/url\((['"]?)([^'")]+)\1\)/i);
       const rawBg = match?.[2] ?? '';
       const cleaned = rawBg ? cleanUrl(rawBg, baseUrl) : '';

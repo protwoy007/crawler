@@ -1,14 +1,41 @@
 import { validatePortMessage } from '../../src/messaging/schemas';
-import { isRestrictedUrl, RESTRICTED_PAGE_MESSAGE } from '../../src/security/sensitive';
+import {
+  detectSensitiveUrl,
+  isRestrictedUrl,
+  RESTRICTED_PAGE_MESSAGE,
+} from '../../src/security/sensitive';
 import { loadSettings, saveRun } from '../../src/storage/db';
-import type { Run } from '../../src/types/models';
+import type { Run, Settings } from '../../src/types/models';
 
-const activeRunByTab = new Map<number, string>();
+interface ActiveTabSession {
+  runId: string;
+  origin: string;
+  userStopped: boolean;
+  resuming: boolean;
+  settings: Settings;
+}
+
+const activeSessionByTab = new Map<number, ActiveTabSession>();
 const runsInMemory = new Map<string, Run>();
+
+function safeOrigin(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return '';
+  }
+}
 
 function broadcastToPanel(payload: unknown): void {
   void chrome.runtime.sendMessage(payload).catch(() => {
     // Side panel may not be open yet; persisted runs remain in IndexedDB.
+  });
+}
+
+async function injectSpider(tabId: number): Promise<void> {
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    files: ['spider.js'],
   });
 }
 
@@ -30,23 +57,29 @@ async function toggleOnTab(tab: chrome.tabs.Tab): Promise<void> {
     return;
   }
 
-  // Second click on toolbar icon stops an active run.
-  if (activeRunByTab.has(tabId)) {
-    const runId = activeRunByTab.get(tabId)!;
-    void chrome.tabs.sendMessage(tabId, { type: 'control:stop', runId }).catch(() => {});
+  // Second click on toolbar icon stops an active run cleanly (and disables auto-resume).
+  const existing = activeSessionByTab.get(tabId);
+  if (existing) {
+    existing.userStopped = true;
+    activeSessionByTab.delete(tabId);
+    void chrome.tabs.sendMessage(tabId, { type: 'control:stop', runId: existing.runId }).catch(() => {});
     return;
   }
 
+  const settings = await loadSettings();
   const runId = `run-${Date.now()}-${tabId}`;
-  activeRunByTab.set(tabId, runId);
+  activeSessionByTab.set(tabId, {
+    runId,
+    origin: safeOrigin(url),
+    userStopped: false,
+    resuming: false,
+    settings,
+  });
 
   try {
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      files: ['spider.js'],
-    });
+    await injectSpider(tabId);
   } catch {
-    activeRunByTab.delete(tabId);
+    activeSessionByTab.delete(tabId);
     broadcastToPanel({
       type: 'panel:restricted',
       message: RESTRICTED_PAGE_MESSAGE,
@@ -74,15 +107,75 @@ export function registerBackground(): void {
     }
   });
 
+  // Automatically continue crawling when the user navigates or a same-origin page reloads mid-run.
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo.status !== 'complete') return;
+    const session = activeSessionByTab.get(tabId);
+    if (!session || session.userStopped || !session.settings.followRouteChanges) return;
+
+    const url = tab.url ?? '';
+    if (!url || isRestrictedUrl(url)) {
+      activeSessionByTab.delete(tabId);
+      return;
+    }
+    // Safety guard: never auto-resume onto sensitive banking/email/chat pages or cross-origin redirects.
+    if (session.origin && safeOrigin(url) !== session.origin) {
+      activeSessionByTab.delete(tabId);
+      return;
+    }
+    if (detectSensitiveUrl(url, tab.title ?? '').reasons.length > 0) {
+      activeSessionByTab.delete(tabId);
+      return;
+    }
+
+    const existingRun = runsInMemory.get(session.runId);
+    if (!existingRun) return;
+    if (
+      existingRun.counts.screens >= session.settings.maxScreens ||
+      Date.now() - existingRun.startedAt >= session.settings.maxMinutes * 60 * 1000 ||
+      existingRun.counts.items >= session.settings.maxItems
+    ) {
+      activeSessionByTab.delete(tabId);
+      return;
+    }
+
+    session.resuming = true;
+    void injectSpider(tabId).catch(() => {
+      activeSessionByTab.delete(tabId);
+    });
+  });
+
   chrome.runtime.onConnect.addListener((port) => {
     if (port.name !== 'dragline-crawl') return;
     const senderTabId = port.sender?.tab?.id;
-    let activeRunId = senderTabId !== undefined ? activeRunByTab.get(senderTabId) : undefined;
+    const session = senderTabId !== undefined ? activeSessionByTab.get(senderTabId) : undefined;
+    let activeRunId = session?.runId;
+    let receivedFinish = false;
 
     if (port.sender?.id === chrome.runtime.id) {
       void loadSettings().then((settings) => {
+        if (session) session.settings = settings;
+        const resumeRun =
+          session?.resuming && session.runId ? runsInMemory.get(session.runId) : undefined;
+        if (session) session.resuming = false;
+
         try {
-          port.postMessage({ type: 'run:config', settings });
+          port.postMessage({
+            type: 'run:config',
+            settings,
+            resumeFrom: resumeRun
+              ? {
+                  runId: resumeRun.id,
+                  startedAt: resumeRun.startedAt,
+                  screens: resumeRun.counts.screens,
+                  redacted: resumeRun.counts.redacted,
+                  items: resumeRun.items.slice(-200),
+                  colors: resumeRun.colors.slice(0, 120),
+                  fonts: resumeRun.fonts.slice(0, 80),
+                  theme: resumeRun.theme,
+                }
+              : undefined,
+          });
         } catch {
           // Ignore if port closed before config arrived.
         }
@@ -109,7 +202,13 @@ export function registerBackground(): void {
       const msg = check.data;
       if (msg.type === 'run:start') {
         activeRunId = msg.runId;
-        if (senderTabId !== undefined) activeRunByTab.set(senderTabId, msg.runId);
+        if (senderTabId !== undefined) {
+          const cur = activeSessionByTab.get(senderTabId);
+          if (cur) {
+            cur.runId = msg.runId;
+            cur.origin = safeOrigin(msg.page.url) || cur.origin;
+          }
+        }
         const next: Run = {
           id: msg.runId,
           tabId: senderTabId ?? 'tab',
@@ -198,6 +297,7 @@ export function registerBackground(): void {
         await saveRun(current);
         broadcastToPanel({ type: 'panel:update', run: { ...current } });
       } else if (msg.type === 'run:finish') {
+        receivedFinish = true;
         const current = runsInMemory.get(msg.runId);
         if (current) {
           current.status = msg.status;
@@ -208,12 +308,16 @@ export function registerBackground(): void {
           broadcastToPanel({ type: 'panel:update', run: { ...current } });
           runsInMemory.delete(msg.runId);
         }
-        if (senderTabId !== undefined) activeRunByTab.delete(senderTabId);
+        if (senderTabId !== undefined) activeSessionByTab.delete(senderTabId);
       }
     });
 
     port.onDisconnect.addListener(() => {
-      if (senderTabId !== undefined) activeRunByTab.delete(senderTabId);
+      // If the page navigated away before sending run:finish, keep session alive so
+      // tabs.onUpdated can seamlessly resume the crawl on the next same-origin page.
+      if (receivedFinish || session?.userStopped || !session?.settings.followRouteChanges) {
+        if (senderTabId !== undefined) activeSessionByTab.delete(senderTabId);
+      }
     });
   });
 }

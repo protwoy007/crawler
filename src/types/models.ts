@@ -195,6 +195,10 @@ export interface Settings {
   maxItems: number;
   theme: ThemePreference;
   collectionScope: CollectionScope;
+  /** Keep scrolling & collecting across SPA route, hash, query, and same-origin page changes. */
+  followRouteChanges: boolean;
+  /** Re-discover scroll containers and nudge slow infinite-scroll sentinels before finishing. */
+  autoExpandScroll: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -204,6 +208,8 @@ export const DEFAULT_SETTINGS: Settings = {
   maxItems: 10000,
   theme: 'dark',
   collectionScope: DEFAULT_COLLECTION_SCOPE,
+  followRouteChanges: true,
+  autoExpandScroll: true,
 };
 
 export interface CrawlLimits {

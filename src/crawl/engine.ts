@@ -5,7 +5,12 @@ import { extractVisibleContent } from '../extract/content';
 import { extractPageInfo } from '../extract/pageInfo';
 import { extractThemeAndTypography } from '../extract/theme';
 import { validatePortMessage } from '../messaging/schemas';
-import { detectSensitiveFields, detectSensitiveUrl, isRestrictedUrl, RESTRICTED_PAGE_MESSAGE } from '../security/sensitive';
+import {
+  detectSensitiveFields,
+  detectSensitiveUrl,
+  isRestrictedUrl,
+  RESTRICTED_PAGE_MESSAGE,
+} from '../security/sensitive';
 import type { SpiderOverlay } from '../spider/overlay';
 import type {
   ColorRecord,
@@ -26,6 +31,17 @@ export interface CrawlSessionCallbacks {
   onRestricted: (message: string) => void;
 }
 
+export interface ResumeSeed {
+  runId: string;
+  startedAt: number;
+  screens: number;
+  redacted: number;
+  items: Item[];
+  colors: ColorRecord[];
+  fonts: FontRecord[];
+  theme?: ThemeData;
+}
+
 export interface CrawlRunInput {
   scope: HTMLElement;
   overlay: SpiderOverlay;
@@ -33,6 +49,7 @@ export interface CrawlRunInput {
   fixtureId?: string;
   pageOverride?: Partial<Pick<PageInfo, 'title' | 'url' | 'description' | 'language' | 'datetime'>>;
   forceProceed?: boolean;
+  resumeFrom?: ResumeSeed;
 }
 
 function emptyCounts(): RunCounts {
@@ -59,8 +76,12 @@ function computeCounts(
   let images = 0;
   let links = 0;
   for (const item of items) {
-    words += item.wordCount ?? (item.kind === 'paragraph' || item.kind === 'heading' ? countWords(item.text) : 0);
-    if (item.kind === 'image' || item.kind === 'background_image' || item.kind === 'svg') images += 1;
+    words +=
+      item.wordCount ??
+      (item.kind === 'paragraph' || item.kind === 'heading' ? countWords(item.text) : 0);
+    if (item.kind === 'image' || item.kind === 'background_image' || item.kind === 'svg') {
+      images += 1;
+    }
     if (item.kind === 'link') links += 1;
   }
   return {
@@ -73,6 +94,42 @@ function computeCounts(
     screens,
     redacted,
   };
+}
+
+function mergeColorLists(prev: ColorRecord[], next: ColorRecord[]): ColorRecord[] {
+  const map = new Map<string, ColorRecord>();
+  for (const c of prev) map.set(c.hex, { ...c, roles: [...c.roles] });
+  for (const c of next) {
+    const existing = map.get(c.hex);
+    if (existing) {
+      existing.uses = Math.max(existing.uses, c.uses);
+      existing.areaShare = Math.max(existing.areaShare, c.areaShare);
+      existing.roles = Array.from(new Set([...existing.roles, ...c.roles]));
+    } else {
+      map.set(c.hex, { ...c, roles: [...c.roles] });
+    }
+  }
+  return Array.from(map.values())
+    .sort((a, b) => b.areaShare - a.areaShare || b.uses - a.uses)
+    .slice(0, 200);
+}
+
+function mergeFontLists(prev: FontRecord[], next: FontRecord[]): FontRecord[] {
+  const map = new Map<string, FontRecord>();
+  for (const f of prev) map.set(f.family.toLowerCase(), { ...f });
+  for (const f of next) {
+    const key = f.family.toLowerCase();
+    const existing = map.get(key);
+    if (existing) {
+      existing.weights = Array.from(new Set([...existing.weights, ...f.weights]));
+      existing.sizes = Array.from(new Set([...existing.sizes, ...f.sizes])).slice(0, 24);
+      existing.lineHeights = Array.from(new Set([...existing.lineHeights, ...f.lineHeights])).slice(0, 24);
+      existing.files = Array.from(new Set([...existing.files, ...f.files])).slice(0, 20);
+    } else {
+      map.set(key, { ...f });
+    }
+  }
+  return Array.from(map.values()).slice(0, 100);
 }
 
 function toTargetCandidate(item: Item): TargetCandidate | null {
@@ -95,9 +152,17 @@ function toTargetCandidate(item: Item): TargetCandidate | null {
   };
 }
 
+function hasBusyIndicator(scope: ParentNode): boolean {
+  const busy = scope.querySelector('[aria-busy="true"], progress, [role="progressbar"]');
+  if (!busy) return false;
+  const r = busy.getBoundingClientRect();
+  return r.width > 4 && r.height > 4;
+}
+
 /**
- * Coordinates one complete Dragline crawl run over a DOM scope, keeping
- * an ephemeral element lookup map for Show on page without mutating host DOM.
+ * Coordinates one intelligent Dragline crawl run over any website or DOM scope.
+ * Handles SPA route updates, hash/query changes, swapped scroll containers,
+ * slow infinite feeds, and seamless cross-navigation resume without mutating host DOM.
  */
 export class CrawlEngine {
   private abortController: AbortController | null = null;
@@ -123,7 +188,7 @@ export class CrawlEngine {
       return null;
     }
 
-    const { scope, overlay, settings, fixtureId, pageOverride } = input;
+    const { scope, overlay, settings, fixtureId, pageOverride, resumeFrom } = input;
     const rawUrl = pageOverride?.url ?? window.location.href;
 
     if (isRestrictedUrl(rawUrl)) {
@@ -149,12 +214,13 @@ export class CrawlEngine {
 
     overlay.setSpeed(settings.speed);
 
-    const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const pageInfo = extractPageInfo(document, pageOverride);
-    const scrollTarget = findScrollTarget(scope);
+    const runId =
+      resumeFrom?.runId ?? `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    let pageInfo = extractPageInfo(document, pageOverride);
+    let scrollTarget = findScrollTarget(scope);
     const savedScrollTop = scrollTarget.getScrollTop();
-    const startRoute = pageOverride?.url ?? window.location.pathname + window.location.search;
-    const startedAt = Date.now();
+    let activeRoute = pageOverride?.url ?? window.location.href;
+    const startedAt = resumeFrom?.startedAt ?? Date.now();
     const limits = {
       maxScreens: settings.maxScreens,
       maxDurationMs: settings.maxMinutes * 60 * 1000,
@@ -162,7 +228,11 @@ export class CrawlEngine {
     };
 
     const dedupMap = new Map<string, Item>();
-    let themeData: ThemeData = {
+    if (resumeFrom?.items) {
+      for (const it of resumeFrom.items) dedupMap.set(it.key, { ...it });
+    }
+
+    let themeData: ThemeData = resumeFrom?.theme ?? {
       cssVariables: [],
       radii: [],
       shadows: [],
@@ -171,11 +241,13 @@ export class CrawlEngine {
       colorScheme: 'unknown',
       unreadableStylesheets: [],
     };
-    let colors: ColorRecord[] = [];
-    let fonts: FontRecord[] = [];
-    let totalRedacted = 0;
-    let screen = 0;
+    let colors: ColorRecord[] = resumeFrom?.colors ? [...resumeFrom.colors] : [];
+    let fonts: FontRecord[] = resumeFrom?.fonts ? [...resumeFrom.fonts] : [];
+    let totalRedacted = resumeFrom?.redacted ?? 0;
+    let screen = resumeFrom?.screens ?? 0;
     let stopReason: StopReason = 'bottom';
+    let routeTransitionPending = false;
+    let routeChangedHardStop = false;
 
     const currentRun: Run = {
       id: runId,
@@ -184,15 +256,16 @@ export class CrawlEngine {
       page: pageInfo,
       startedAt,
       status: 'collecting',
-      counts: emptyCounts(),
+      counts: computeCounts(Array.from(dedupMap.values()), colors, fonts, screen, totalRedacted),
       theme: themeData,
-      items: [],
-      colors: [],
-      fonts: [],
+      items: Array.from(dedupMap.values()),
+      colors,
+      fonts,
     };
 
     const emitUpdate = (nextStatus?: Run['status']) => {
       if (nextStatus) currentRun.status = nextStatus;
+      currentRun.page = pageInfo;
       currentRun.items = Array.from(dedupMap.values());
       currentRun.colors = colors;
       currentRun.fonts = fonts;
@@ -201,56 +274,113 @@ export class CrawlEngine {
       callbacks.onRunUpdate({ ...currentRun, items: [...currentRun.items] });
     };
 
-    const startMsg = validatePortMessage(
-      { type: 'run:start', runId, page: pageInfo },
-      { expectedRunId: runId }
-    );
-    if (startMsg.ok) {
+    if (!resumeFrom) {
+      const startMsg = validatePortMessage(
+        { type: 'run:start', runId, page: pageInfo },
+        { expectedRunId: runId }
+      );
+      if (startMsg.ok) {
+        emitUpdate('collecting');
+      }
+    } else {
       emitUpdate('collecting');
     }
 
-    let routeChanged = false;
     const onRouteChange = () => {
-      routeChanged = true;
-      stopReason = 'route_change';
-      this.stop();
+      if (settings.followRouteChanges) {
+        routeTransitionPending = true;
+      } else {
+        routeChangedHardStop = true;
+        stopReason = 'route_change';
+        this.stop();
+      }
     };
     window.addEventListener('popstate', onRouteChange);
     window.addEventListener('hashchange', onRouteChange);
 
     try {
       // 1. Drop spider onto current viewport
-      overlay.updateCounts(currentRun.counts, 0.06, []);
+      overlay.updateCounts(
+        currentRun.counts,
+        Math.max(0.06, Math.min(0.95, screen / Math.max(1, limits.maxScreens))),
+        colors.slice(0, 12).map((c) => c.hex)
+      );
       await overlay.playDrop();
 
       if (signal.aborted) {
-        stopReason = routeChanged ? 'route_change' : 'user_stop';
+        stopReason = routeChangedHardStop ? 'route_change' : 'user_stop';
       } else {
-        // 2. Jump smoothly to top of scroll container
-        overlay.setScrolling(true, -1);
-        scrollTarget.setScrollTop(0, 'auto');
-        await waitMs(160, signal);
-        overlay.setScrolling(false);
+        // 2. Start from top of scroll container when beginning a fresh run
+        if (!resumeFrom) {
+          overlay.setScrolling(true, -1);
+          scrollTarget.setScrollTop(0, 'auto');
+          await waitMs(180, signal);
+          overlay.setScrolling(false);
+        }
 
-        // Extract theme and typography once up front (and refresh at end for lazy nodes)
+        // Extract theme and typography up front and merge with any resumed seed
         const initialTheme = extractThemeAndTypography(scope, document, pageInfo.url);
-        colors = initialTheme.colors;
-        fonts = initialTheme.fonts;
-        themeData = initialTheme.theme;
-        const paletteHexes = colors.slice(0, 12).map((c) => c.hex);
+        if (settings.collectionScope.colors) {
+          colors = mergeColorLists(colors, initialTheme.colors);
+        }
+        if (settings.collectionScope.fonts) {
+          fonts = mergeFontLists(fonts, initialTheme.fonts);
+        }
+        if (settings.collectionScope.theme) {
+          themeData = initialTheme.theme;
+        }
+
+        let paletteHexes = colors.slice(0, 12).map((c) => c.hex);
         const seenElements = new WeakSet<Element>();
 
         let previousScrollTop = -1;
         let unchangedSteps = 0;
+        let useInstantScrollFallback = false;
         const speedPauseMs =
-          settings.speed === 'calm' ? 780 : settings.speed === 'fast' ? 280 : 480;
+          settings.speed === 'calm' ? 760 : settings.speed === 'fast' ? 280 : 460;
 
         while (!signal.aborted) {
-          // Check route stability
-          const nowRoute = pageOverride?.url ?? window.location.pathname + window.location.search;
-          if (nowRoute !== startRoute) {
-            stopReason = 'route_change';
-            break;
+          // Handle SPA / hash / query route transitions intelligently instead of stopping
+          const nowUrl = pageOverride?.url ?? window.location.href;
+          if (routeTransitionPending || nowUrl !== activeRoute) {
+            routeTransitionPending = false;
+            if (!settings.followRouteChanges) {
+              stopReason = 'route_change';
+              break;
+            }
+            activeRoute = nowUrl;
+            // Safety check: stop cleanly if navigation somehow landed on a restricted page
+            if (isRestrictedUrl(nowUrl)) {
+              stopReason = 'route_change';
+              break;
+            }
+            await waitForDomQuiet(scope, 420, 1800, signal);
+            pageInfo = extractPageInfo(document, pageOverride);
+            scrollTarget = findScrollTarget(scope);
+            unchangedSteps = 0;
+            previousScrollTop = -1;
+            useInstantScrollFallback = false;
+            const refreshedTheme = extractThemeAndTypography(scope, document, pageInfo.url);
+            if (settings.collectionScope.colors) {
+              colors = mergeColorLists(colors, refreshedTheme.colors);
+            }
+            if (settings.collectionScope.fonts) {
+              fonts = mergeFontLists(fonts, refreshedTheme.fonts);
+            }
+            if (settings.collectionScope.theme) {
+              themeData = refreshedTheme.theme;
+            }
+            paletteHexes = colors.slice(0, 12).map((c) => c.hex);
+            overlay.showNote(`Page changed — continuing on ${pageInfo.title.slice(0, 32) || pageInfo.host}`);
+          }
+
+          // Re-acquire scroll target automatically if SPA replaced the container node
+          if (
+            !scrollTarget.isDocument &&
+            (!scrollTarget.element.isConnected ||
+              scrollTarget.getScrollHeight() <= scrollTarget.getClientHeight() + 8)
+          ) {
+            scrollTarget = findScrollTarget(scope);
           }
 
           // Pause cleanly when tab is hidden
@@ -264,7 +394,11 @@ export class CrawlEngine {
 
           screen += 1;
           const viewportRect = scrollTarget.getViewportRect();
-          await waitForVisibleImages(scope, { top: viewportRect.top, bottom: viewportRect.bottom }, 550);
+          await waitForVisibleImages(
+            scope,
+            { top: viewportRect.top, bottom: viewportRect.bottom },
+            550
+          );
 
           const extracted = await extractVisibleContent(
             scope,
@@ -291,7 +425,6 @@ export class CrawlEngine {
           const activeColors = scopePrefs.colors ? colors : [];
           const activeFonts = scopePrefs.fonts ? fonts : [];
 
-          // Validate batch through Zod schema before updating UI state.
           const batchPayload = {
             type: 'crawl:batch' as const,
             runId,
@@ -307,23 +440,20 @@ export class CrawlEngine {
               totalRedacted
             ),
           };
-          const validated = validatePortMessage(batchPayload, { expectedRunId: runId });
-          if (validated.ok) {
-            emitUpdate('collecting');
-          } else {
-            emitUpdate('collecting');
-          }
+          validatePortMessage(batchPayload, { expectedRunId: runId });
+          emitUpdate('collecting');
 
-          const maxScroll = Math.max(1, scrollTarget.getScrollHeight() - scrollTarget.getClientHeight());
+          const currentHeight = scrollTarget.getScrollHeight();
+          const currentClient = scrollTarget.getClientHeight();
+          const maxScroll = Math.max(1, currentHeight - currentClient);
           const currentTop = scrollTarget.getScrollTop();
           const progress =
-            scrollTarget.getScrollHeight() <= scrollTarget.getClientHeight() + 8
+            currentHeight <= currentClient + 8
               ? 1
-              : Math.min(1, (currentTop + scrollTarget.getClientHeight()) / Math.max(1, scrollTarget.getScrollHeight()));
+              : Math.min(1, (currentTop + currentClient) / Math.max(1, currentHeight));
 
           overlay.updateCounts(currentRun.counts, progress, paletteHexes);
 
-          // Build grab wave candidates (plus a couple of color/font tokens on screen 1)
           const grabTargets = newlyAdded
             .map((it) => toTargetCandidate(it))
             .filter((t): t is TargetCandidate => Boolean(t));
@@ -349,7 +479,6 @@ export class CrawlEngine {
             overlay.triggerGrabWave(grabTargets, paletteHexes);
           }
 
-          // Give grab choreography a brief moment to play visually without stalling collection
           await waitMs(speedPauseMs, signal);
           if (signal.aborted) {
             stopReason = 'user_stop';
@@ -368,15 +497,42 @@ export class CrawlEngine {
             break;
           }
 
-          // Check if we reached the bottom
-          const atBottom =
-            scrollTarget.getScrollHeight() <= scrollTarget.getClientHeight() + 8 ||
-            currentTop >= maxScroll - 4;
+          // Intelligent bottom check: re-discover scroller, nudge lazy sentinels, and wait for slow feeds
+          let latestHeight = scrollTarget.getScrollHeight();
+          let latestClient = scrollTarget.getClientHeight();
+          let atBottom =
+            latestHeight <= latestClient + 8 || currentTop >= Math.max(0, latestHeight - latestClient - 6);
+
           if (atBottom && screen >= 1) {
-            // One extra quiet settle check in case infinite scroll appends more nodes
-            const prevHeight = scrollTarget.getScrollHeight();
-            await waitForDomQuiet(scope, 400, 900, signal);
-            if (scrollTarget.getScrollHeight() <= prevHeight + 24) {
+            // Re-check whether a different scrollable pane appeared (common on SPAs)
+            const freshTarget = findScrollTarget(scope);
+            if (
+              freshTarget.element !== scrollTarget.element &&
+              freshTarget.getScrollHeight() > freshTarget.getClientHeight() + 24
+            ) {
+              scrollTarget = freshTarget;
+              latestHeight = scrollTarget.getScrollHeight();
+              latestClient = scrollTarget.getClientHeight();
+              atBottom = false;
+            } else if (settings.autoExpandScroll && latestHeight > latestClient + 8) {
+              // Nudge scroll sentinel subtly up & back down to wake IntersectionObserver feeds
+              const prevHeight = latestHeight;
+              scrollTarget.setScrollTop(Math.max(0, currentTop - 90), 'auto');
+              await waitMs(120, signal);
+              scrollTarget.setScrollTop(latestHeight, 'auto');
+              await waitForDomQuiet(scope, 450, 1800, signal);
+              if (hasBusyIndicator(scope)) {
+                await waitMs(900, signal);
+                await waitForDomQuiet(scope, 400, 1200, signal);
+              }
+              latestHeight = scrollTarget.getScrollHeight();
+              if (latestHeight > prevHeight + 24) {
+                atBottom = false;
+                unchangedSteps = 0;
+              }
+            }
+
+            if (atBottom) {
               stopReason = 'bottom';
               break;
             }
@@ -384,30 +540,35 @@ export class CrawlEngine {
 
           if (Math.abs(currentTop - previousScrollTop) < 2) {
             unchangedSteps += 1;
-            if (unchangedSteps >= 2) {
+            if (unchangedSteps === 1) {
+              // Retry once with instant scroll (bypasses sites fighting smooth scroll)
+              useInstantScrollFallback = true;
+              scrollTarget = findScrollTarget(scope);
+            } else if (unchangedSteps >= 3) {
               stopReason = 'bottom';
               break;
             }
           } else {
             unchangedSteps = 0;
+            useInstantScrollFallback = false;
           }
           previousScrollTop = currentTop;
 
-          // Step down 85% of the visible height
-          const stepPx = Math.max(120, Math.round(scrollTarget.getClientHeight() * 0.85));
+          // Step down 82% of the visible height so no line is skipped between screens
+          const stepPx = Math.max(120, Math.round(scrollTarget.getClientHeight() * 0.82));
           const nextTop = Math.min(scrollTarget.getScrollHeight(), currentTop + stepPx);
 
           overlay.setScrolling(true, 1);
-          scrollTarget.setScrollTop(nextTop, 'smooth');
-          await waitForScrollEnd(scrollTarget.getEventTarget(), 600, signal);
-          await waitForDomQuiet(scope, 400, 2500, signal);
+          scrollTarget.setScrollTop(nextTop, useInstantScrollFallback ? 'auto' : 'smooth');
+          await waitForScrollEnd(scrollTarget.getEventTarget(), 650, signal);
+          await waitForDomQuiet(scope, 400, 2400, signal);
           overlay.setScrolling(false);
         }
 
         // Refresh theme & fonts after lazy/scrolled content appeared
         const finalTheme = extractThemeAndTypography(scope, document, pageInfo.url);
-        colors = settings.collectionScope.colors ? finalTheme.colors : [];
-        fonts = settings.collectionScope.fonts ? finalTheme.fonts : [];
+        colors = settings.collectionScope.colors ? mergeColorLists(colors, finalTheme.colors) : [];
+        fonts = settings.collectionScope.fonts ? mergeFontLists(fonts, finalTheme.fonts) : [];
         themeData = settings.collectionScope.theme
           ? finalTheme.theme
           : {
@@ -436,16 +597,15 @@ export class CrawlEngine {
       currentRun.endedAt = Date.now();
       emitUpdate(finalStatus);
 
-      // Build calm summary note
       const note =
         finalStatus === 'done'
           ? `Done. ${currentRun.counts.words.toLocaleString()} words, ${currentRun.counts.images} images, ${currentRun.counts.colors} colors, ${currentRun.counts.fonts} fonts.`
           : `Stopped. Kept ${currentRun.counts.items.toLocaleString()} specimens.`;
 
       await overlay.playClimbOut(note);
-
-      // Restore original scroll position cleanly
-      scrollTarget.setScrollTop(savedScrollTop, 'auto');
+      if (!resumeFrom) {
+        scrollTarget.setScrollTop(savedScrollTop, 'auto');
+      }
 
       return { ...currentRun, items: [...currentRun.items] };
     } catch (err) {
@@ -454,8 +614,12 @@ export class CrawlEngine {
       currentRun.endedAt = Date.now();
       currentRun.errorMessage = err instanceof Error ? err.message : 'Unexpected crawl error';
       emitUpdate('error');
-      await overlay.playClimbOut(`Stopped after an error. Kept ${currentRun.counts.items} specimens.`);
-      scrollTarget.setScrollTop(savedScrollTop, 'auto');
+      await overlay.playClimbOut(
+        `Stopped after an error. Kept ${currentRun.counts.items} specimens.`
+      );
+      if (!resumeFrom) {
+        scrollTarget.setScrollTop(savedScrollTop, 'auto');
+      }
       return { ...currentRun, items: [...currentRun.items] };
     } finally {
       window.removeEventListener('popstate', onRouteChange);

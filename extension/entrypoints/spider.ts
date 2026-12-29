@@ -1,4 +1,4 @@
-import { CrawlEngine } from '../../src/crawl/engine';
+import { CrawlEngine, type ResumeSeed } from '../../src/crawl/engine';
 import { SpiderOverlay } from '../../src/spider/overlay';
 import { DEFAULT_SETTINGS, type Settings } from '../../src/types/models';
 
@@ -8,19 +8,25 @@ declare global {
   }
 }
 
+interface ConfigPayload {
+  settings: Settings;
+  resumeFrom?: ResumeSeed;
+}
+
 /**
  * Waits for the extension background worker to send the user's saved settings
- * over the validated runtime port so we never touch IndexedDB on target sites.
+ * (and optional resume state after a same-origin navigation) over the port so
+ * we never touch IndexedDB on target websites.
  */
-function requestSettingsFromBackground(port: chrome.runtime.Port): Promise<Settings> {
+function requestConfigFromBackground(port: chrome.runtime.Port): Promise<ConfigPayload> {
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (settings: Settings) => {
+    const finish = (config: ConfigPayload) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       port.onMessage.removeListener(onConfig);
-      resolve(settings);
+      resolve(config);
     };
 
     const onConfig = (msg: unknown) => {
@@ -30,22 +36,27 @@ function requestSettingsFromBackground(port: chrome.runtime.Port): Promise<Setti
         (msg as { type?: string }).type === 'run:config' &&
         (msg as { settings?: Settings }).settings
       ) {
-        const incoming = (msg as { settings: Settings }).settings;
+        const incoming = (msg as { settings: Settings; resumeFrom?: ResumeSeed });
         finish({
-          ...DEFAULT_SETTINGS,
-          ...incoming,
-          collectionScope: {
-            ...DEFAULT_SETTINGS.collectionScope,
-            ...(incoming.collectionScope ?? {}),
+          settings: {
+            ...DEFAULT_SETTINGS,
+            ...incoming.settings,
+            collectionScope: {
+              ...DEFAULT_SETTINGS.collectionScope,
+              ...(incoming.settings.collectionScope ?? {}),
+            },
           },
+          resumeFrom: incoming.resumeFrom,
         });
       }
     };
 
     const timer = setTimeout(() => {
       finish({
-        ...DEFAULT_SETTINGS,
-        collectionScope: { ...DEFAULT_SETTINGS.collectionScope },
+        settings: {
+          ...DEFAULT_SETTINGS,
+          collectionScope: { ...DEFAULT_SETTINGS.collectionScope },
+        },
       });
     }, 1500);
 
@@ -55,7 +66,8 @@ function requestSettingsFromBackground(port: chrome.runtime.Port): Promise<Setti
 
 /**
  * Unlisted MV3 content script injected on demand when the user clicks the
- * toolbar icon. Guarded against double-injection and never alters host DOM or storage.
+ * toolbar icon (or auto-resumed after a same-origin page change mid-crawl).
+ * Guarded against double-injection and never alters host DOM or storage.
  */
 async function runSpiderOnPage(): Promise<void> {
   if (window.__draglineActive) {
@@ -66,7 +78,7 @@ async function runSpiderOnPage(): Promise<void> {
 
   const port = chrome.runtime.connect({ name: 'dragline-crawl' });
   const engine = new CrawlEngine();
-  const settings = await requestSettingsFromBackground(port);
+  const { settings, resumeFrom } = await requestConfigFromBackground(port);
 
   const safePost = (payload: unknown) => {
     try {
@@ -93,8 +105,8 @@ async function runSpiderOnPage(): Promise<void> {
     },
   });
 
-  let sentStart = false;
-  let lastRunId = '';
+  let sentStart = Boolean(resumeFrom);
+  let lastRunId = resumeFrom?.runId ?? '';
   const onStop = () => engine.stop();
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') engine.stop();
@@ -118,7 +130,7 @@ async function runSpiderOnPage(): Promise<void> {
   try {
     const scope = (document.body ?? document.documentElement) as HTMLElement;
     const finished = await engine.run(
-      { scope, overlay, settings },
+      { scope, overlay, settings, resumeFrom },
       {
         onRunUpdate: (run) => {
           lastRunId = run.id;

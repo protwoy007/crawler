@@ -1019,6 +1019,37 @@ export function BellyPanel(props: BellyPanelProps) {
           </div>
 
           <div className="dl-settings-group">
+            <span className="dl-settings-label">Intelligent crawling</span>
+            <label className="dl-scope-item" style={{ whiteSpace: 'normal', alignItems: 'flex-start' }}>
+              <input
+                type="checkbox"
+                checked={settings.followRouteChanges}
+                onChange={(e) =>
+                  onSettingsChange({ ...settings, followRouteChanges: e.target.checked })
+                }
+                style={{ marginTop: 2 }}
+              />
+              <span>
+                Keep scrolling &amp; collecting when the page or route changes (SPAs, hash links,
+                same-origin reloads)
+              </span>
+            </label>
+            <label className="dl-scope-item" style={{ whiteSpace: 'normal', alignItems: 'flex-start' }}>
+              <input
+                type="checkbox"
+                checked={settings.autoExpandScroll}
+                onChange={(e) =>
+                  onSettingsChange({ ...settings, autoExpandScroll: e.target.checked })
+                }
+                style={{ marginTop: 2 }}
+              />
+              <span>
+                Smart retry on slow infinite scroll &amp; dynamically swapped scroll panes
+              </span>
+            </label>
+          </div>
+
+          <div className="dl-settings-group">
             <span className="dl-settings-label">
               Collection scope ({activeScopeCount}/{SCOPE_FIELDS.length} enabled)
             </span>
