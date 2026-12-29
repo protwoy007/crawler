@@ -990,6 +990,10 @@ a:focus-visible,
   background: var(--drawer);
 }
 
+.dl-segmented-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 .dl-segmented button {
   border: 0;
   border-right: 1px solid var(--hairline);

@@ -2,7 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mergeSimilarColors, oklchToRgb, parseCssColor, rgbToHex } from '../../src/crawl/color';
 import { checkCrawlLimits, countWords, createItemKey, mergeItemsDedup } from '../../src/crawl/dedup';
-import { validatePortMessage } from '../../src/messaging/schemas';
+import {
+  chunkItemsForPort,
+  MAX_MESSAGE_BYTES,
+  sanitizeFontsForPort,
+  sanitizeItemForPort,
+  sanitizePageInfoForPort,
+  sanitizeThemeForPort,
+  validatePortMessage,
+} from '../../src/messaging/schemas';
 import { solveTwoBoneIK } from '../../src/spider/ik';
 import { VerletThread } from '../../src/spider/thread';
 import type { Item } from '../../src/types/models';
@@ -73,6 +81,98 @@ test('validatePortMessage accepts valid crawl batch and rejects mismatched sende
     validatePortMessage({ type: 'unknown', runId: 'run-1' }).ok,
     false
   );
+});
+
+test('sanitizers keep oversized Facebook-style page, font, theme, and item payloads valid', () => {
+  const hugeUrl = `https://www.facebook.com/photo/?${'fbclid=abc123&'.repeat(300)}`;
+  const safePage = sanitizePageInfoForPort({
+    title: 'Facebook '.repeat(120),
+    url: hugeUrl,
+    host: 'www.facebook.com',
+    description: 'd'.repeat(3500),
+    language: 'en-US-something-very-long-language-tag-value',
+    canonical: hugeUrl,
+    favicon: hugeUrl,
+    openGraph: Array.from({ length: 80 }, (_, i) => ({ key: `og:${'k'.repeat(200)}-${i}`, value: 'v'.repeat(2000) })),
+    twitter: [],
+    jsonLd: ['x'.repeat(20000)],
+    datetime: '2026-12-29T00:00:00Z'.repeat(10),
+  });
+  assert.equal(
+    validatePortMessage({ type: 'run:start', runId: 'fb-1', page: safePage }, { expectedRunId: 'fb-1' }).ok,
+    true
+  );
+
+  const safeItem = sanitizeItemForPort({
+    key: 'paragraph:' + 'k'.repeat(450),
+    kind: 'paragraph',
+    order: 0,
+    text: 'Post body '.repeat(4000),
+    url: hugeUrl,
+    alt: 'Image alt '.repeat(400),
+    selector: '#' + 'a'.repeat(700),
+    size: { width: 150000, height: -5 },
+    seen: 1,
+    wordCount: 5,
+  });
+  const safeFonts = sanitizeFontsForPort([
+    {
+      family: 'Segoe UI Historic '.repeat(20),
+      list: 'Helvetica, Arial, '.repeat(80),
+      weights: Array.from({ length: 35 }, (_, i) => `${i}`),
+      sizes: Array.from({ length: 60 }, (_, i) => `${i}px`),
+      lineHeights: Array.from({ length: 60 }, (_, i) => `${i}px`),
+      letterSpacings: Array.from({ length: 60 }, (_, i) => `${i}px`),
+      source: 'system',
+      files: [hugeUrl, 'https://static.xx.fbcdn.net/font.woff2'],
+    },
+  ]);
+  const safeTheme = sanitizeThemeForPort({
+    cssVariables: Array.from({ length: 450 }, (_, i) => ({
+      name: `--fds-${'var'.repeat(60)}-${i}`,
+      value: 'rgba(255,255,255,0.5) '.repeat(40),
+    })),
+    radii: [{ value: '12px '.repeat(30), count: 4 }],
+    shadows: [{ value: '0 2px 4px rgba(0,0,0,0.2) '.repeat(30), count: 2 }],
+    spacingSteps: [{ value: '16px '.repeat(30), count: 5 }],
+    breakpoints: ['(min-width: 900px) '.repeat(15)],
+    colorScheme: 'dark',
+    themeColor: 'rgb(24, 119, 242)'.repeat(8),
+    unreadableStylesheets: [hugeUrl, 'https://static.xx.fbcdn.net/rsrc.php/v3/css.css'],
+  });
+
+  const validBatch = validatePortMessage(
+    {
+      type: 'crawl:batch',
+      runId: 'fb-1',
+      screen: 1,
+      items: [safeItem],
+      colors: [{ hex: '#1877F2', roles: ['accent'], uses: 3, areaShare: 0.25 }],
+      fonts: safeFonts,
+      theme: safeTheme,
+      counts: { words: 5, images: 0, links: 0, colors: 1, fonts: 1, items: 1, screens: 1, redacted: 0 },
+    },
+    { expectedRunId: 'fb-1' }
+  );
+  assert.equal(validBatch.ok, true);
+});
+
+test('chunkItemsForPort splits massive batches safely below MAX_MESSAGE_BYTES', () => {
+  const items = Array.from({ length: 350 }, (_, i) => ({
+    key: `p-${i}`,
+    kind: 'paragraph' as const,
+    order: i,
+    text: 'Feed post content '.repeat(180),
+    seen: 1,
+  }));
+  const chunks = chunkItemsForPort(items);
+  assert.ok(chunks.length >= 2);
+  let total = 0;
+  for (const chunk of chunks) {
+    total += chunk.length;
+    assert.ok(JSON.stringify(chunk).length < MAX_MESSAGE_BYTES);
+  }
+  assert.equal(total, items.length);
 });
 
 test('two-bone IK and Verlet thread preserve geometric bounds', () => {

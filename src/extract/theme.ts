@@ -80,29 +80,29 @@ function collectFontFaceFiles(doc: Document, baseUrl: string): {
     let rules: CSSRuleList;
     try {
       rules = sheet.cssRules;
-    } catch {
-      if (sheet.href) {
-        const cleaned = cleanUrl(sheet.href, baseUrl);
-        if (cleaned) unreadableStylesheets.push(cleaned);
-      }
-      continue;
-    }
-
-    for (const rule of Array.from(rules)) {
-      if (rule instanceof CSSFontFaceRule) {
-        const family = normalizeFamilyName(rule.style.getPropertyValue('font-family')).toLowerCase();
-        const src = rule.style.getPropertyValue('src');
-        const urls = Array.from(src.matchAll(/url\((['"]?)([^'")]+)\1\)/gi)).map((m) => m[2] ?? '');
-        const cleanUrls = urls
-          .map((u) => cleanUrl(u, sheet.href ?? baseUrl))
-          .filter((u): u is string => Boolean(u));
-        if (family && cleanUrls.length > 0) {
-          const prev = filesByFamily.get(family) ?? [];
-          for (const url of cleanUrls) {
-            if (!prev.includes(url)) prev.push(url);
-          }
-          filesByFamily.set(family, prev);
+      } catch {
+        if (sheet.href) {
+          const cleaned = cleanUrl(sheet.href, baseUrl);
+          if (cleaned && cleaned.length <= 2048) unreadableStylesheets.push(cleaned);
         }
+        continue;
+      }
+
+      for (const rule of Array.from(rules)) {
+        if (rule instanceof CSSFontFaceRule) {
+          const family = normalizeFamilyName(rule.style.getPropertyValue('font-family')).toLowerCase();
+          const src = rule.style.getPropertyValue('src');
+          const urls = Array.from(src.matchAll(/url\((['"]?)([^'")]+)\1\)/gi)).map((m) => m[2] ?? '');
+          const cleanUrls = urls
+            .map((u) => cleanUrl(u, sheet.href ?? baseUrl))
+            .filter((u): u is string => Boolean(u) && u.length <= 2048);
+          if (family && cleanUrls.length > 0) {
+            const prev = filesByFamily.get(family) ?? [];
+            for (const url of cleanUrls) {
+              if (!prev.includes(url)) prev.push(url);
+            }
+            filesByFamily.set(family, prev.slice(0, 20));
+          }
       } else if (rule instanceof CSSMediaRule) {
         const mediaText = rule.conditionText || rule.media?.mediaText || '';
         if (/\b(?:min-width|max-width|width)\b/i.test(mediaText)) {
@@ -113,7 +113,7 @@ function collectFontFaceFiles(doc: Document, baseUrl: string): {
           const prop = rule.style[i];
           if (prop && prop.startsWith('--')) {
             const val = rule.style.getPropertyValue(prop).trim();
-            if (val) cssVarMap.set(prop, redactSecrets(val).text.slice(0, 300));
+            if (val) cssVarMap.set(prop.slice(0, 120), redactSecrets(val).text.slice(0, 300));
           }
         }
       }
@@ -152,7 +152,7 @@ export function extractThemeAndTypography(
     const prop = scope.style[i];
     if (prop && prop.startsWith('--')) {
       const val = scopeComputed.getPropertyValue(prop).trim();
-      if (val) scopeVars.set(prop, redactSecrets(val).text.slice(0, 300));
+      if (val) scopeVars.set(prop.slice(0, 120), redactSecrets(val).text.slice(0, 300));
     }
   }
 
@@ -263,14 +263,17 @@ export function extractThemeAndTypography(
 
   const fonts: FontRecord[] = Array.from(fontMap.values())
     .map((f) => ({
-      family: f.family,
-      list: f.list,
-      weights: Array.from(f.weights).sort(),
-      sizes: Array.from(f.sizes).sort((a, b) => Number.parseFloat(a) - Number.parseFloat(b)),
-      lineHeights: Array.from(f.lineHeights).slice(0, 8),
-      letterSpacings: Array.from(f.letterSpacings).slice(0, 6),
+      family: f.family.slice(0, 200),
+      list: f.list.slice(0, 600),
+      weights: Array.from(f.weights).sort().slice(0, 20).map((w) => w.slice(0, 32)),
+      sizes: Array.from(f.sizes)
+        .sort((a, b) => Number.parseFloat(a) - Number.parseFloat(b))
+        .slice(0, 40)
+        .map((s) => s.slice(0, 32)),
+      lineHeights: Array.from(f.lineHeights).slice(0, 8).map((lh) => lh.slice(0, 32)),
+      letterSpacings: Array.from(f.letterSpacings).slice(0, 6).map((ls) => ls.slice(0, 32)),
       source: f.source,
-      files: Array.from(f.files).slice(0, 10),
+      files: Array.from(f.files).filter((u) => u.length <= 2048).slice(0, 10),
     }))
     .slice(0, 24);
 
@@ -294,22 +297,23 @@ export function extractThemeAndTypography(
   }
 
   const themeColorMeta = doc.querySelector('meta[name="theme-color"]')?.getAttribute('content');
-  const themeColor = themeColorMeta ? cssColorToHex(themeColorMeta) ?? themeColorMeta : undefined;
+  const themeColorRaw = themeColorMeta ? cssColorToHex(themeColorMeta) ?? themeColorMeta : undefined;
+  const themeColor = themeColorRaw ? themeColorRaw.slice(0, 64) : undefined;
 
   const theme: ThemeData = {
     cssVariables: Array.from(scopeVars.entries())
-      .map(([name, value]) => ({ name, value }))
+      .map(([name, value]) => ({ name: name.slice(0, 120), value: value.slice(0, 500) }))
       .slice(0, 150),
     radii: Array.from(radiiMap.entries())
-      .map(([value, count]) => ({ value, count }))
+      .map(([value, count]) => ({ value: value.slice(0, 64), count }))
       .sort((a, b) => b.count - a.count)
       .slice(0, 20),
     shadows: Array.from(shadowMap.entries())
-      .map(([value, count]) => ({ value, count }))
+      .map(([value, count]) => ({ value: value.slice(0, 500), count }))
       .sort((a, b) => b.count - a.count)
       .slice(0, 15),
     spacingSteps: Array.from(spacingMap.entries())
-      .map(([value, count]) => ({ value, count }))
+      .map(([value, count]) => ({ value: value.slice(0, 64), count }))
       .sort((a, b) => Number.parseFloat(a.value) - Number.parseFloat(b.value))
       .slice(0, 24),
     breakpoints: Array.from(breakpoints).slice(0, 24),

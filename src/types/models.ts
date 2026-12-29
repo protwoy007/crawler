@@ -35,7 +35,7 @@ export type StopReason =
   | 'route_change'
   | 'error';
 
-export type SpeedPreset = 'calm' | 'normal' | 'fast';
+export type SpeedPreset = 'calm' | 'normal' | 'fast' | 'turbo';
 export type ThemePreference = 'system' | 'light' | 'dark';
 
 export interface Item {

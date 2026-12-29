@@ -287,7 +287,8 @@ export class SpiderOverlay {
   }
 
   public setSpeed(preset: SpeedPreset): void {
-    this.speedScale = preset === 'calm' ? 1.35 : preset === 'fast' ? 0.65 : 1;
+    this.speedScale =
+      preset === 'calm' ? 1.35 : preset === 'fast' ? 0.56 : preset === 'turbo' ? 0.34 : 1;
   }
 
   public updateCounts(counts: RunCounts, progress: number, paletteHexes: string[]): void {

@@ -275,12 +275,20 @@ export async function extractVisibleContent(
     ) => {
       const red = redactSecrets(rawText);
       redactedCount += red.redactedCount;
-      const cleanText = red.text.trim();
-      const safeUrl = extra?.url ? cleanUrl(extra.url, baseUrl) || undefined : undefined;
+      const cleanText = red.text.trim().slice(0, 24000);
+      const rawSafeUrl = extra?.url ? cleanUrl(extra.url, baseUrl) || undefined : undefined;
+      const safeUrl = rawSafeUrl && rawSafeUrl.length <= 2048 ? rawSafeUrl : undefined;
+      const safeAlt = extra?.alt ? redactSecrets(extra.alt).text.slice(0, 1800) : undefined;
       if (!cleanText && !safeUrl && kind !== 'svg' && kind !== 'image' && kind !== 'media') {
         return;
       }
-      const key = createItemKey(kind, cleanText || extra?.alt || '', safeUrl);
+      const key = createItemKey(kind, cleanText || safeAlt || '', safeUrl).slice(0, 300);
+      const safeSize = extra?.size
+        ? {
+            width: Math.max(0, Math.min(100000, Math.round(extra.size.width || 0))),
+            height: Math.max(0, Math.min(100000, Math.round(extra.size.height || 0))),
+          }
+        : undefined;
       const item: Item = {
         key,
         kind,
@@ -288,10 +296,10 @@ export async function extractVisibleContent(
         text: cleanText,
         level: extra?.level,
         url: safeUrl,
-        alt: extra?.alt ? redactSecrets(extra.alt).text : undefined,
-        size: extra?.size,
+        alt: safeAlt,
+        size: safeSize,
         rows: extra?.rows,
-        selector: buildSelectorHint(el),
+        selector: buildSelectorHint(el).slice(0, 500),
         mediaType: extra?.mediaType,
         seen: 1,
         wordCount:
@@ -309,7 +317,7 @@ export async function extractVisibleContent(
           width: rect.width,
           height: rect.height,
         },
-        tokenId,
+        tokenId: tokenId.slice(0, 120),
       };
       items.push(item);
       elementRefs.set(key, el);

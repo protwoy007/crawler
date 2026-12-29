@@ -23,13 +23,47 @@ export function SidePanelApp() {
       const [runs, prefs] = await Promise.all([loadRuns(), loadSettings()]);
       setHistory(runs);
       setSettings(prefs);
-      if (runs[0]) setRun(runs[0]);
+      if (runs[0]) setRun((prev) => prev ?? runs[0]);
+
+      // Pull latest in-memory active run in case the crawl started before mount.
+      try {
+        const synced = (await chrome.runtime.sendMessage({ type: 'panel:sync' })) as
+          | { run?: Run | null }
+          | undefined;
+        if (synced?.run) {
+          setRestrictedMessage(null);
+          setRun(synced.run);
+        }
+      } catch {
+        // Ignore if background worker is spinning up.
+      }
     })();
 
-    const onMessage = (msg: { type?: string; run?: Run; message?: string }) => {
+    const onMessage = (msg: {
+      type?: string;
+      run?: Run;
+      message?: string;
+      historyUpdated?: boolean;
+    }) => {
       if (msg.type === 'panel:update' && msg.run) {
+        const incoming = msg.run;
         setRestrictedMessage(null);
-        setRun(msg.run);
+        setRun(incoming);
+        setHistory((prev) => {
+          const rest = prev.filter((r) => r.id !== incoming.id);
+          return [incoming, ...rest].slice(0, 50);
+        });
+        if (
+          msg.historyUpdated ||
+          incoming.status === 'done' ||
+          incoming.status === 'stopped' ||
+          incoming.status === 'limit_reached' ||
+          incoming.status === 'error'
+        ) {
+          void loadRuns().then((runs) => {
+            if (runs.length > 0) setHistory(runs);
+          });
+        }
       } else if (msg.type === 'panel:restricted' && msg.message) {
         setRestrictedMessage(msg.message);
       }

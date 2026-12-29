@@ -1,6 +1,14 @@
 import { CrawlEngine, type ResumeSeed } from '../../src/crawl/engine';
+import {
+  chunkItemsForPort,
+  sanitizeColorsForPort,
+  sanitizeFontsForPort,
+  sanitizeItemForPort,
+  sanitizePageInfoForPort,
+  sanitizeThemeForPort,
+} from '../../src/messaging/schemas';
 import { SpiderOverlay } from '../../src/spider/overlay';
-import { DEFAULT_SETTINGS, type Settings } from '../../src/types/models';
+import { DEFAULT_SETTINGS, type Run, type Settings } from '../../src/types/models';
 
 declare global {
   interface Window {
@@ -36,7 +44,7 @@ function requestConfigFromBackground(port: chrome.runtime.Port): Promise<ConfigP
         (msg as { type?: string }).type === 'run:config' &&
         (msg as { settings?: Settings }).settings
       ) {
-        const incoming = (msg as { settings: Settings; resumeFrom?: ResumeSeed });
+        const incoming = msg as { settings: Settings; resumeFrom?: ResumeSeed };
         finish({
           settings: {
             ...DEFAULT_SETTINGS,
@@ -80,11 +88,13 @@ async function runSpiderOnPage(): Promise<void> {
   const engine = new CrawlEngine();
   const { settings, resumeFrom } = await requestConfigFromBackground(port);
 
-  const safePost = (payload: unknown) => {
+  const safePost = (payload: unknown): boolean => {
     try {
       port.postMessage(payload);
+      return true;
     } catch {
-      // Port may already be closed if user closed side panel or navigated away.
+      // Port may already be closed if user navigated away.
+      return false;
     }
   };
 
@@ -107,6 +117,78 @@ async function runSpiderOnPage(): Promise<void> {
 
   let sentStart = Boolean(resumeFrom);
   let lastRunId = resumeFrom?.runId ?? '';
+  let lastThemeHash = '';
+  const sentItemSeen = new Map<string, number>();
+  if (resumeFrom?.items) {
+    for (const it of resumeFrom.items) {
+      sentItemSeen.set(it.key, it.seen);
+    }
+  }
+
+  const sendRunSnapshot = (run: Run, forceTheme: boolean) => {
+    lastRunId = run.id;
+    const safePage = sanitizePageInfoForPort(run.page);
+    if (!sentStart) {
+      sentStart = true;
+      safePost({
+        type: 'run:start',
+        runId: run.id,
+        page: safePage,
+      });
+    }
+
+    // Collect only new or updated items (delta) so huge feeds like Facebook never
+    // exceed MAX_MESSAGE_BYTES or lose items beyond the last 200.
+    const deltaItems = [];
+    for (const rawItem of run.items) {
+      const prevSeen = sentItemSeen.get(rawItem.key);
+      if (prevSeen === undefined || rawItem.seen > prevSeen) {
+        deltaItems.push(sanitizeItemForPort(rawItem));
+      }
+    }
+
+    const safeColors = sanitizeColorsForPort(run.colors);
+    const safeFonts = sanitizeFontsForPort(run.fonts);
+    const safeTheme = sanitizeThemeForPort(run.theme);
+    const themeSig = `${safeTheme.cssVariables.length}:${safeTheme.radii.length}:${safeTheme.shadows.length}:${safeTheme.colorScheme}:${safeTheme.themeColor ?? ''}`;
+    const shouldIncludeTheme = forceTheme || themeSig !== lastThemeHash;
+
+    const chunks = chunkItemsForPort(deltaItems);
+    if (chunks.length === 0) {
+      safePost({
+        type: 'crawl:batch',
+        runId: run.id,
+        screen: run.counts.screens,
+        items: [],
+        colors: safeColors,
+        fonts: safeFonts,
+        ...(shouldIncludeTheme ? { theme: safeTheme } : {}),
+        counts: run.counts,
+      });
+      if (shouldIncludeTheme) lastThemeHash = themeSig;
+      return;
+    }
+
+    for (let i = 0; i < chunks.length; i += 1) {
+      const chunk = chunks[i]!;
+      const isFirst = i === 0;
+      const posted = safePost({
+        type: 'crawl:batch',
+        runId: run.id,
+        screen: run.counts.screens,
+        items: chunk,
+        colors: isFirst ? safeColors : [],
+        fonts: isFirst ? safeFonts : [],
+        ...(isFirst && shouldIncludeTheme ? { theme: safeTheme } : {}),
+        counts: run.counts,
+      });
+      if (posted) {
+        for (const it of chunk) sentItemSeen.set(it.key, it.seen);
+        if (isFirst && shouldIncludeTheme) lastThemeHash = themeSig;
+      }
+    }
+  };
+
   const onStop = () => engine.stop();
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') engine.stop();
@@ -118,10 +200,14 @@ async function runSpiderOnPage(): Promise<void> {
     if (msg.type === 'control:stop') {
       engine.stop();
     } else if (msg.type === 'control:highlight' && msg.selector) {
-      const el = document.querySelector(msg.selector);
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        setTimeout(() => overlay.highlightRect(el.getBoundingClientRect()), 260);
+      try {
+        const el = document.querySelector(msg.selector);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          setTimeout(() => overlay.highlightRect(el.getBoundingClientRect()), 260);
+        }
+      } catch {
+        // Ignore invalid CSS selectors safely.
       }
     }
   };
@@ -133,41 +219,24 @@ async function runSpiderOnPage(): Promise<void> {
       { scope, overlay, settings, resumeFrom },
       {
         onRunUpdate: (run) => {
-          lastRunId = run.id;
-          if (!sentStart) {
-            sentStart = true;
-            safePost({
-              type: 'run:start',
-              runId: run.id,
-              page: run.page,
-            });
-          }
-          safePost({
-            type: 'crawl:batch',
-            runId: run.id,
-            screen: run.counts.screens,
-            items: run.items.slice(-200).map(({ rect: _r, ...rest }) => rest),
-            colors: run.colors.slice(0, 200).map(({ oklab: _o, ...rest }) => rest),
-            fonts: run.fonts.slice(0, 100),
-            theme: run.theme,
-            counts: run.counts,
-          });
+          sendRunSnapshot(run, false);
         },
         onAskFirst: async (reasons, pageTitle) => {
-          return new Promise<boolean>((resolve) => {
-            overlay.showNote(
-              `Skipped “${pageTitle.slice(0, 32)}” — contains ${reasons.join(', ')}.`
-            );
-            resolve(false);
-          });
+          const msg = `Skipped “${pageTitle.slice(0, 48)}” — contains ${reasons.join(', ')}.`;
+          overlay.showNote(msg);
+          void chrome.runtime.sendMessage({ type: 'panel:restricted', message: msg }).catch(() => {});
+          return false;
         },
         onRestricted: (msg) => {
           overlay.showNote(msg);
+          void chrome.runtime.sendMessage({ type: 'panel:restricted', message: msg }).catch(() => {});
         },
       }
     );
 
     if (finished) {
+      // Flush any final items/theme/colors/fonts before marking run complete.
+      sendRunSnapshot(finished, true);
       safePost({
         type: 'run:finish',
         runId: finished.id || lastRunId,
@@ -176,9 +245,12 @@ async function runSpiderOnPage(): Promise<void> {
             ? 'done'
             : finished.status === 'stopped'
             ? 'stopped'
+            : finished.status === 'error'
+            ? 'error'
             : 'limit_reached',
         stopReason: finished.stopReason ?? 'bottom',
         counts: finished.counts,
+        ...(finished.errorMessage ? { errorMessage: finished.errorMessage.slice(0, 500) } : {}),
       });
     }
   } finally {

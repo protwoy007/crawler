@@ -952,8 +952,8 @@ export function BellyPanel(props: BellyPanelProps) {
         <div className="dl-belly-scroll">
           <div className="dl-settings-group">
             <span className="dl-settings-label">Speed</span>
-            <div className="dl-segmented" role="group" aria-label="Crawl speed">
-              {(['calm', 'normal', 'fast'] as SpeedPreset[]).map((preset) => (
+            <div className="dl-segmented dl-segmented-4" role="group" aria-label="Crawl speed">
+              {(['calm', 'normal', 'fast', 'turbo'] as SpeedPreset[]).map((preset) => (
                 <button
                   key={preset}
                   type="button"

@@ -17,6 +17,9 @@ interface ActiveTabSession {
 
 const activeSessionByTab = new Map<number, ActiveTabSession>();
 const runsInMemory = new Map<string, Run>();
+const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const saveQueue = new Map<string, Promise<void>>();
+let latestRunSnapshot: Run | null = null;
 
 function safeOrigin(url: string): string {
   try {
@@ -30,6 +33,46 @@ function broadcastToPanel(payload: unknown): void {
   void chrome.runtime.sendMessage(payload).catch(() => {
     // Side panel may not be open yet; persisted runs remain in IndexedDB.
   });
+}
+
+function enqueueSave(run: Run, immediate = false): Promise<void> {
+  const runId = run.id;
+  const snapshot: Run = {
+    ...run,
+    items: [...run.items],
+    colors: [...run.colors],
+    fonts: [...run.fonts],
+  };
+
+  const runWrite = () => {
+    const prev = saveQueue.get(runId) ?? Promise.resolve();
+    const next = prev
+      .then(() => saveRun(snapshot))
+      .catch(() => {
+        // Ignore storage errors safely.
+      });
+    saveQueue.set(runId, next);
+    return next;
+  };
+
+  if (immediate) {
+    const pendingTimer = saveTimers.get(runId);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      saveTimers.delete(runId);
+    }
+    return runWrite();
+  }
+
+  if (!saveTimers.has(runId)) {
+    const timer = setTimeout(() => {
+      saveTimers.delete(runId);
+      const latest = runsInMemory.get(runId);
+      if (latest) void enqueueSave(latest, true);
+    }, 350);
+    saveTimers.set(runId, timer);
+  }
+  return Promise.resolve();
 }
 
 async function injectSpider(tabId: number): Promise<void> {
@@ -98,12 +141,17 @@ export function registerBackground(): void {
     if (tab) void toggleOnTab(tab);
   });
 
-  chrome.runtime.onMessage.addListener((msg: unknown, sender) => {
+  chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id) return;
-    if (msg && typeof msg === 'object' && (msg as { type?: string }).type === 'panel:start') {
+    if (!msg || typeof msg !== 'object') return;
+    const type = (msg as { type?: string }).type;
+
+    if (type === 'panel:start') {
       void chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
         if (tab) void toggleOnTab(tab);
       });
+    } else if (type === 'panel:sync') {
+      sendResponse({ run: latestRunSnapshot });
     }
   });
 
@@ -182,7 +230,7 @@ export function registerBackground(): void {
       });
     }
 
-    port.onMessage.addListener(async (raw: unknown) => {
+    port.onMessage.addListener((raw: unknown) => {
       const incomingRunId =
         raw && typeof raw === 'object' && 'runId' in raw
           ? String((raw as { runId?: unknown }).runId ?? '')
@@ -195,7 +243,11 @@ export function registerBackground(): void {
       });
 
       if (!check.ok) {
-        port.disconnect();
+        // Hard-disconnect ONLY on sender/tab identity violations; never kill a whole
+        // crawl just because one data batch on a massive site had a schema edge case.
+        if (check.error === 'Sender ID mismatch' || check.error === 'Tab does not match active run') {
+          port.disconnect();
+        }
         return;
       }
 
@@ -239,8 +291,9 @@ export function registerBackground(): void {
           fonts: [],
         };
         runsInMemory.set(msg.runId, next);
-        await saveRun(next);
-        broadcastToPanel({ type: 'panel:update', run: next });
+        latestRunSnapshot = next;
+        void enqueueSave(next, true);
+        broadcastToPanel({ type: 'panel:update', run: next, historyUpdated: true });
       } else if (msg.type === 'crawl:batch') {
         if (activeRunId && incomingRunId && msg.runId !== activeRunId) {
           port.disconnect();
@@ -252,11 +305,11 @@ export function registerBackground(): void {
             id: msg.runId,
             tabId: senderTabId ?? 'tab',
             page: {
-              title: port.sender?.tab?.title || 'Page',
-              url: port.sender?.tab?.url || '',
+              title: (port.sender?.tab?.title || 'Page').slice(0, 500),
+              url: (port.sender?.tab?.url || '').slice(0, 2048),
               host: (() => {
                 try {
-                  return new URL(port.sender?.tab?.url || '').hostname;
+                  return new URL(port.sender?.tab?.url || '').hostname.slice(0, 255);
                 } catch {
                   return 'page';
                 }
@@ -285,27 +338,41 @@ export function registerBackground(): void {
           };
           runsInMemory.set(msg.runId, current);
         }
+
         const byKey = new Map(current.items.map((it) => [it.key, it]));
         for (const it of msg.items) {
           byKey.set(it.key, it);
         }
         current.items = Array.from(byKey.values());
-        current.colors = msg.colors;
-        current.fonts = msg.fonts;
+        // Preserve colors/fonts when secondary delta chunks send empty arrays.
+        if (msg.colors.length > 0 || msg.counts.colors === 0) current.colors = msg.colors;
+        if (msg.fonts.length > 0 || msg.counts.fonts === 0) current.fonts = msg.fonts;
         if (msg.theme) current.theme = msg.theme;
-        current.counts = msg.counts;
-        await saveRun(current);
-        broadcastToPanel({ type: 'panel:update', run: { ...current } });
+        current.counts = {
+          ...msg.counts,
+          items: Math.max(msg.counts.items, current.items.length),
+        };
+        latestRunSnapshot = { ...current };
+        void enqueueSave(current, false);
+        broadcastToPanel({ type: 'panel:update', run: latestRunSnapshot });
       } else if (msg.type === 'run:finish') {
         receivedFinish = true;
         const current = runsInMemory.get(msg.runId);
         if (current) {
           current.status = msg.status;
           current.stopReason = msg.stopReason;
-          current.counts = msg.counts;
+          current.counts = {
+            ...msg.counts,
+            items: Math.max(msg.counts.items, current.items.length),
+          };
           current.endedAt = Date.now();
-          await saveRun(current);
-          broadcastToPanel({ type: 'panel:update', run: { ...current } });
+          if (msg.errorMessage) current.errorMessage = msg.errorMessage;
+          const finalSnapshot: Run = { ...current, items: [...current.items] };
+          latestRunSnapshot = finalSnapshot;
+          void enqueueSave(finalSnapshot, true).then(() => {
+            saveQueue.delete(msg.runId);
+          });
+          broadcastToPanel({ type: 'panel:update', run: finalSnapshot, historyUpdated: true });
           runsInMemory.delete(msg.runId);
         }
         if (senderTabId !== undefined) activeSessionByTab.delete(senderTabId);
@@ -313,6 +380,11 @@ export function registerBackground(): void {
     });
 
     port.onDisconnect.addListener(() => {
+      // Flush any unsaved run data immediately before deciding whether to keep session alive.
+      if (activeRunId) {
+        const pending = runsInMemory.get(activeRunId);
+        if (pending) void enqueueSave(pending, true);
+      }
       // If the page navigated away before sending run:finish, keep session alive so
       // tabs.onUpdated can seamlessly resume the crawl on the next same-origin page.
       if (receivedFinish || session?.userStopped || !session?.settings.followRouteChanges) {

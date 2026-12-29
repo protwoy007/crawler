@@ -121,15 +121,91 @@ function mergeFontLists(prev: FontRecord[], next: FontRecord[]): FontRecord[] {
     const key = f.family.toLowerCase();
     const existing = map.get(key);
     if (existing) {
-      existing.weights = Array.from(new Set([...existing.weights, ...f.weights]));
-      existing.sizes = Array.from(new Set([...existing.sizes, ...f.sizes])).slice(0, 24);
-      existing.lineHeights = Array.from(new Set([...existing.lineHeights, ...f.lineHeights])).slice(0, 24);
-      existing.files = Array.from(new Set([...existing.files, ...f.files])).slice(0, 20);
+      existing.weights = Array.from(new Set([...existing.weights, ...f.weights])).slice(0, 20);
+      existing.sizes = Array.from(new Set([...existing.sizes, ...f.sizes])).slice(0, 40);
+      existing.lineHeights = Array.from(new Set([...existing.lineHeights, ...f.lineHeights])).slice(0, 40);
+      existing.letterSpacings = Array.from(
+        new Set([...existing.letterSpacings, ...f.letterSpacings])
+      ).slice(0, 40);
+      existing.files = Array.from(new Set([...existing.files, ...f.files])).slice(0, 50);
     } else {
-      map.set(key, { ...f });
+      map.set(key, {
+        ...f,
+        weights: f.weights.slice(0, 20),
+        sizes: f.sizes.slice(0, 40),
+        lineHeights: f.lineHeights.slice(0, 40),
+        letterSpacings: f.letterSpacings.slice(0, 40),
+        files: f.files.slice(0, 50),
+      });
     }
   }
   return Array.from(map.values()).slice(0, 100);
+}
+
+interface SpeedProfile {
+  pauseMs: number;
+  imageWaitMs: number;
+  scrollWaitMs: number;
+  domQuietMs: number;
+  domMaxWaitMs: number;
+  stepRatio: number;
+  instantScroll: boolean;
+  topSettleMs: number;
+  sentinelWaitMs: number;
+}
+
+export function getSpeedProfile(speed: Settings['speed']): SpeedProfile {
+  switch (speed) {
+    case 'calm':
+      return {
+        pauseMs: 760,
+        imageWaitMs: 650,
+        scrollWaitMs: 720,
+        domQuietMs: 460,
+        domMaxWaitMs: 2600,
+        stepRatio: 0.78,
+        instantScroll: false,
+        topSettleMs: 220,
+        sentinelWaitMs: 1800,
+      };
+    case 'fast':
+      return {
+        pauseMs: 200,
+        imageWaitMs: 280,
+        scrollWaitMs: 360,
+        domQuietMs: 200,
+        domMaxWaitMs: 950,
+        stepRatio: 0.88,
+        instantScroll: false,
+        topSettleMs: 110,
+        sentinelWaitMs: 1100,
+      };
+    case 'turbo':
+      return {
+        pauseMs: 55,
+        imageWaitMs: 90,
+        scrollWaitMs: 160,
+        domQuietMs: 100,
+        domMaxWaitMs: 420,
+        stepRatio: 0.94,
+        instantScroll: true,
+        topSettleMs: 60,
+        sentinelWaitMs: 650,
+      };
+    case 'normal':
+    default:
+      return {
+        pauseMs: 440,
+        imageWaitMs: 500,
+        scrollWaitMs: 600,
+        domQuietMs: 360,
+        domMaxWaitMs: 1900,
+        stepRatio: 0.82,
+        instantScroll: false,
+        topSettleMs: 180,
+        sentinelWaitMs: 1500,
+      };
+  }
 }
 
 function toTargetCandidate(item: Item): TargetCandidate | null {
@@ -310,11 +386,13 @@ export class CrawlEngine {
       if (signal.aborted) {
         stopReason = routeChangedHardStop ? 'route_change' : 'user_stop';
       } else {
+        const profile = getSpeedProfile(settings.speed);
+
         // 2. Start from top of scroll container when beginning a fresh run
         if (!resumeFrom) {
           overlay.setScrolling(true, -1);
           scrollTarget.setScrollTop(0, 'auto');
-          await waitMs(180, signal);
+          await waitMs(profile.topSettleMs, signal);
           overlay.setScrolling(false);
         }
 
@@ -335,9 +413,7 @@ export class CrawlEngine {
 
         let previousScrollTop = -1;
         let unchangedSteps = 0;
-        let useInstantScrollFallback = false;
-        const speedPauseMs =
-          settings.speed === 'calm' ? 760 : settings.speed === 'fast' ? 280 : 460;
+        let useInstantScrollFallback = profile.instantScroll;
 
         while (!signal.aborted) {
           // Handle SPA / hash / query route transitions intelligently instead of stopping
@@ -397,7 +473,7 @@ export class CrawlEngine {
           await waitForVisibleImages(
             scope,
             { top: viewportRect.top, bottom: viewportRect.bottom },
-            550
+            profile.imageWaitMs
           );
 
           const extracted = await extractVisibleContent(
@@ -479,7 +555,7 @@ export class CrawlEngine {
             overlay.triggerGrabWave(grabTargets, paletteHexes);
           }
 
-          await waitMs(speedPauseMs, signal);
+          await waitMs(profile.pauseMs, signal);
           if (signal.aborted) {
             stopReason = 'user_stop';
             break;
@@ -520,10 +596,10 @@ export class CrawlEngine {
               scrollTarget.setScrollTop(Math.max(0, currentTop - 90), 'auto');
               await waitMs(120, signal);
               scrollTarget.setScrollTop(latestHeight, 'auto');
-              await waitForDomQuiet(scope, 450, 1800, signal);
+              await waitForDomQuiet(scope, profile.domQuietMs, profile.sentinelWaitMs, signal);
               if (hasBusyIndicator(scope)) {
-                await waitMs(900, signal);
-                await waitForDomQuiet(scope, 400, 1200, signal);
+                await waitMs(settings.speed === 'turbo' ? 350 : 800, signal);
+                await waitForDomQuiet(scope, profile.domQuietMs, profile.sentinelWaitMs, signal);
               }
               latestHeight = scrollTarget.getScrollHeight();
               if (latestHeight > prevHeight + 24) {
@@ -550,18 +626,18 @@ export class CrawlEngine {
             }
           } else {
             unchangedSteps = 0;
-            useInstantScrollFallback = false;
+            useInstantScrollFallback = profile.instantScroll;
           }
           previousScrollTop = currentTop;
 
-          // Step down 82% of the visible height so no line is skipped between screens
-          const stepPx = Math.max(120, Math.round(scrollTarget.getClientHeight() * 0.82));
+          // Step down based on speed preset (82% normal, up to 94% turbo)
+          const stepPx = Math.max(120, Math.round(scrollTarget.getClientHeight() * profile.stepRatio));
           const nextTop = Math.min(scrollTarget.getScrollHeight(), currentTop + stepPx);
 
           overlay.setScrolling(true, 1);
           scrollTarget.setScrollTop(nextTop, useInstantScrollFallback ? 'auto' : 'smooth');
-          await waitForScrollEnd(scrollTarget.getEventTarget(), 650, signal);
-          await waitForDomQuiet(scope, 400, 2400, signal);
+          await waitForScrollEnd(scrollTarget.getEventTarget(), profile.scrollWaitMs, signal);
+          await waitForDomQuiet(scope, profile.domQuietMs, profile.domMaxWaitMs, signal);
           overlay.setScrolling(false);
         }
 
