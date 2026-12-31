@@ -267,4 +267,28 @@ async function runSpiderOnPage(): Promise<void> {
   }
 }
 
+// "Show on page" must keep working after the crawl has finished.
+const flags = window as Window & { __draglineLocate?: boolean };
+if (!flags.__draglineLocate) {
+  flags.__draglineLocate = true;
+  chrome.runtime.onMessage.addListener((msg: { type?: string; selector?: string }) => {
+    if (msg.type !== 'control:highlight' || !msg.selector || window.__draglineActive) return;
+    let el: Element | null = null;
+    try {
+      el = document.querySelector(msg.selector);
+    } catch {
+      return;
+    }
+    if (!el) return;
+    el.scrollIntoView({ block: 'center' });
+    const r = el.getBoundingClientRect();
+    const host = document.createElement('div');
+    const box = document.createElement('div');
+    box.style.cssText = `position:fixed;pointer-events:none;z-index:2147483647;border:3px solid #E8B84B;border-radius:4px;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px`;
+    host.attachShadow({ mode: 'closed' }).append(box);
+    document.documentElement.append(host);
+    setTimeout(() => host.remove(), 1600);
+  });
+}
+
 void runSpiderOnPage();

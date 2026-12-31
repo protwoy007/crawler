@@ -42,7 +42,7 @@ import {
   PinIcon,
   SettingsIcon,
   SpecimenBadgeGlyph,
-  SpiderMark,
+  Glyph, SpiderMark,
 } from './Icons';
 
 export type BellyTab =
@@ -738,8 +738,8 @@ export function BellyPanel(props: BellyPanelProps) {
                 className="dl-secondary-btn"
                 onClick={() => onShowOnPage(item)}
               >
-                <LocateIcon size={12} />
-                <span>Show on page</span>
+                <LocateIcon size={16} /><span className="dl-sr">Show on page</span>
+                
               </button>
               <button
                 type="button"
@@ -751,15 +751,15 @@ export function BellyPanel(props: BellyPanelProps) {
                   )
                 }
               >
-                <CopyIcon size={12} />
-                <span>Copy</span>
+                <CopyIcon size={16} /><span className="dl-sr">Copy</span>
+                
               </button>
               <button
                 type="button"
                 className="dl-secondary-btn"
                 onClick={() => toggleItemExcluded(item.key)}
               >
-                <span>{isExcluded ? 'Restore' : 'Exclude'}</span>
+                <Glyph name={isExcluded ? 'undo' : 'hide'} /><span className="dl-sr">{isExcluded ? 'Restore' : 'Exclude'}</span>
               </button>
             </div>
           </div>
@@ -898,8 +898,8 @@ export function BellyPanel(props: BellyPanelProps) {
                 <span>
                   {history.length} saved {history.length === 1 ? 'run' : 'runs'}
                 </span>
-                <button type="button" className="dl-danger-btn" onClick={onClearHistory}>
-                  Delete all
+                <button type="button" className="dl-danger-btn" title="Delete all" aria-label="Delete all" onClick={onClearHistory}>
+                  <Glyph name="trash" />
                 </button>
               </div>
               <ul className="dl-list">
@@ -935,9 +935,8 @@ export function BellyPanel(props: BellyPanelProps) {
                       type="button"
                       className="dl-danger-btn"
                       aria-label={`Delete run for ${item.page.title}`}
-                      onClick={() => onDeleteRun(item.id)}
-                    >
-                      Delete
+                      title="Delete" onClick={() => onDeleteRun(item.id)}
+                    ><Glyph name="trash" />
                     </button>
                   </li>
                 ))}
@@ -1109,17 +1108,16 @@ export function BellyPanel(props: BellyPanelProps) {
                   to choose exactly what data types to capture.
                 </p>
                 <div className="dl-state-actions">
-                  <button type="button" className="dl-primary-btn" onClick={onStart}>
-                    <SpiderMark size={15} />
-                    <span>Start spider</span>
+                  <button type="button" className="dl-primary-btn" title="Start (Alt+Shift+S)" aria-label="Start (Alt+Shift+S)" onClick={onStart}>
+                    <SpiderMark size={40} />
                   </button>
                   <button
                     type="button"
                     className="dl-secondary-btn"
-                    onClick={() => setShowScope((v) => !v)}
+                    title="What to collect" aria-label="What to collect" onClick={() => setShowScope((v) => !v)}
                   >
-                    <FilterIcon size={13} />
-                    <span>Choose scope ({activeScopeCount})</span>
+                    <FilterIcon size={16} />
+                    <span>{activeScopeCount}</span>
                   </button>
                 </div>
               </div>
@@ -1159,6 +1157,8 @@ export function BellyPanel(props: BellyPanelProps) {
                     key={t.id}
                     type="button"
                     role="tab"
+ title={t.label}
+ aria-label={t.label}
                     className="dl-tab"
                     aria-selected={tab === t.id}
                     onClick={() =>
@@ -1169,7 +1169,7 @@ export function BellyPanel(props: BellyPanelProps) {
                       })
                     }
                   >
-                    {t.label}
+                    <Glyph name={t.id} />
                   </button>
                 ))}
               </div>
@@ -1725,9 +1725,9 @@ export function BellyPanel(props: BellyPanelProps) {
                     type="button"
                     className="dl-danger-btn"
                     style={{ width: '100%', justifyContent: 'center', height: 34 }}
-                    onClick={onStop}
+                    title="Stop" aria-label="Stop" onClick={onStop}
                   >
-                    Stop collecting
+                    <Glyph name="stop" size={20} />
                   </button>
                 ) : (
                   <>
@@ -1735,20 +1735,25 @@ export function BellyPanel(props: BellyPanelProps) {
                       type="button"
                       className="dl-primary-btn"
                       aria-expanded={showExport}
-                      onClick={() => setShowExport((v) => !v)}
+                      title="Export" aria-label="Export" onClick={() => setShowExport((v) => !v)}
                       disabled={run.items.length === 0 && run.colors.length === 0}
                     >
                       <DownloadIcon size={14} />
-                      <span>Export ({projectedRun?.counts.items ?? 0})</span>
+                      <span>{projectedRun?.counts.items ?? 0}</span>
                     </button>
-                    <button
+                    <button type="button" className="dl-secondary-btn" style={{ height: 34 }} title="Copy colors as CSS" aria-label="Copy colors as CSS"
+ disabled={!run.colors.length}
+ onClick={() => void copyString(`:root {\n${run.colors.map((c, n) => `  --color-${n + 1}: ${c.hex};`).join('\n')}\n}`, 'CSS')}>
+ <Glyph name="css" />
+</button>
+<button
                       type="button"
                       className="dl-secondary-btn"
                       style={{ height: 34 }}
-                      onClick={() => void handleCopyText()}
+                      title="Copy all text" aria-label="Copy all text" onClick={() => void handleCopyText()}
                       disabled={(projectedRun?.counts.items ?? 0) === 0}
                     >
-                      Copy text
+                      <CopyIcon />
                     </button>
                     <button
                       type="button"
@@ -1761,7 +1766,7 @@ export function BellyPanel(props: BellyPanelProps) {
                           (projectedRun?.counts.colors ?? 0) === 0)
                       }
                     >
-                      Quick ZIP
+                      <Glyph name="zip" />
                     </button>
                   </>
                 )}

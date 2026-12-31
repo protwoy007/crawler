@@ -19,6 +19,7 @@ const activeSessionByTab = new Map<number, ActiveTabSession>();
 const runsInMemory = new Map<string, Run>();
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const saveQueue = new Map<string, Promise<void>>();
+const livePorts = new Set<number>();
 let latestRunSnapshot: Run | null = null;
 
 function safeOrigin(url: string): string {
@@ -95,7 +96,7 @@ async function toggleOnTab(tab: chrome.tabs.Tab): Promise<void> {
   if (isRestrictedUrl(url)) {
     broadcastToPanel({
       type: 'panel:restricted',
-      message: RESTRICTED_PAGE_MESSAGE,
+      message: url ? RESTRICTED_PAGE_MESSAGE : 'Click the spider in the toolbar, or press Alt+Shift+S.',
     });
     return;
   }
@@ -157,7 +158,7 @@ export function registerBackground(): void {
 
   // Automatically continue crawling when the user navigates or a same-origin page reloads mid-run.
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-    if (changeInfo.status !== 'complete') return;
+    if (changeInfo.status !== 'complete' || livePorts.has(tabId)) return;
     const session = activeSessionByTab.get(tabId);
     if (!session || session.userStopped || !session.settings.followRouteChanges) return;
 
@@ -199,6 +200,7 @@ export function registerBackground(): void {
     const session = senderTabId !== undefined ? activeSessionByTab.get(senderTabId) : undefined;
     let activeRunId = session?.runId;
     let receivedFinish = false;
+    if (senderTabId !== undefined) livePorts.add(senderTabId);
 
     if (port.sender?.id === chrome.runtime.id) {
       void loadSettings().then((settings) => {
@@ -380,6 +382,7 @@ export function registerBackground(): void {
     });
 
     port.onDisconnect.addListener(() => {
+      if (senderTabId !== undefined) livePorts.delete(senderTabId);
       // Flush any unsaved run data immediately before deciding whether to keep session alive.
       if (activeRunId) {
         const pending = runsInMemory.get(activeRunId);

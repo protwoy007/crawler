@@ -141,3 +141,30 @@ export function SpecimenBadgeGlyph({ kind }: { kind: string }) {
       return <span>{kind.slice(0, 3).toUpperCase()}</span>;
   }
 }
+
+const GLYPHS = {
+  everything: 'M4 6h16M4 12h16M4 18h16',
+  text: 'M5 6h14M12 6v13',
+  images: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4',
+  links: 'M10 14a4 4 0 006 0l3-3a4 4 0 00-6-6l-1 1M14 10a4 4 0 00-6 0l-3 3a4 4 0 006 6l1-1',
+  colors: 'M12 3s6 7 6 11a6 6 0 01-12 0c0-4 6-11 6-11z',
+  type: 'M4 19l5-14 5 14M6 14h6M16 13a3 3 0 013 3v3M19 16a2 2 0 100 3',
+  theme: 'M12 3a9 9 0 100 18zM12 3a9 9 0 010 18',
+  page: 'M6 3h9l4 4v14H6zM14 3v5h5',
+  stop: 'M7 7h10v10H7z',
+  trash: 'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13',
+  zip: 'M3 4h18v4H3zM5 8v12h14V8M10 12h4',
+  hide: 'M3 3l18 18M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7',
+  undo: 'M9 7l-5 5 5 5M4 12h11a5 5 0 010 10',
+  css: 'M8 4C5 4 7 12 4 12c3 0 1 8 4 8M16 4c3 0 1 8 4 8-3 0-1 8-4 8',
+};
+
+export type GlyphName = keyof typeof GLYPHS;
+
+export function Glyph({ name, size = 16 }: IconProps & { name: GlyphName }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={GLYPHS[name]} />
+    </svg>
+  );
+}

@@ -1133,3 +1133,6 @@ a:focus-visible,
     animation-duration: 0.01ms !important;
   }
 }
+
+.dl-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.dl-tab { flex: 1; display: grid; place-items: center; min-height: 36px; }

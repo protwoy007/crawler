@@ -74,8 +74,9 @@ export function SidePanelApp() {
 
   const handleShowOnPage = async (item: Item) => {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (tab?.id !== undefined && item.selector) {
-      void chrome.tabs.sendMessage(tab.id, {
+    const tabId = typeof run?.tabId === 'number' ? run.tabId : tab?.id;
+    if (tabId !== undefined && item.selector) {
+      void chrome.tabs.sendMessage(tabId, {
         type: 'control:highlight',
         selector: item.selector,
       });
@@ -94,7 +95,12 @@ export function SidePanelApp() {
         onShowOnPage={(item) => void handleShowOnPage(item)}
         onSelectHistoryRun={(selected) => setRun(selected)}
         onDeleteRun={(id) => {
-          void deleteRun(id).then(() => loadRuns().then(setHistory));
+          void deleteRun(id)
+            .then(loadRuns)
+            .then((runs) => {
+              setHistory(runs);
+              setRun((prev) => (prev?.id === id ? runs[0] ?? null : prev));
+            });
         }}
         onClearHistory={() => {
           void clearAllRuns().then(() => {
@@ -108,8 +114,9 @@ export function SidePanelApp() {
         }}
         onStop={() => {
           void chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
-            if (tab?.id !== undefined && run) {
-              void chrome.tabs.sendMessage(tab.id, { type: 'control:stop', runId: run.id });
+            const tabId = typeof run?.tabId === 'number' ? run.tabId : tab?.id;
+            if (tabId !== undefined && run) {
+              void chrome.tabs.sendMessage(tabId, { type: 'control:stop', runId: run.id });
             }
           });
         }}
